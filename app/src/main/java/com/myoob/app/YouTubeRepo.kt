@@ -72,7 +72,6 @@ object YouTubeRepo {
                 )
             }
         }
-
         return result
     }
 
@@ -97,190 +96,98 @@ object YouTubeRepo {
     suspend fun search(query: String, music: Boolean = false): List<VideoItem> =
         withContext(Dispatchers.IO) {
             start()
-            if (music) {
-                val songs = try {
-                    doSearch(query, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)
-                } catch (e: Exception) {
-                    emptyList()
-                }
-                if (songs.isNotEmpty()) songs
-                else doSearch(query, YoutubeSearchQueryHandlerFactory.VIDEOS)
-            } else {
-                doSearch(query, YoutubeSearchQueryHandlerFactory.VIDEOS)
+            try {
+                val q = if (music) "$query أغنية" else query
+                doSearch(q, YoutubeSearchQueryHandlerFactory.VIDEOS)
+            } catch (e: Exception) {
+                emptyList()
             }
         }
 
     suspend fun searchWithFilter(query: String, filterKey: String): List<VideoItem> =
         withContext(Dispatchers.IO) {
             start()
-            val filter = when (filterKey) {
-                "music" -> YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
-                "music_video" -> YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS
-                "live" -> YoutubeSearchQueryHandlerFactory.STREAMS
-                else -> YoutubeSearchQueryHandlerFactory.VIDEOS
+            val q = when (filterKey) {
+                "music" -> "$query أغنية"
+                "music_video" -> "$query كليب"
+                "live" -> "$query بث مباشر"
+                else -> query
             }
-            doSearch(query, filter)
+            doSearch(q, YoutubeSearchQueryHandlerFactory.VIDEOS)
         }
 
     suspend fun streams(url: String): StreamData = withContext(Dispatchers.IO) {
         start()
+        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
         val options = mutableListOf<StreamOption>()
 
-        val infoObj: Any? = try {
-            val streamingServiceClass = Class.forName("org.schabi.newpipe.extractor.StreamingService")
-            val method = StreamInfo::class.java.getMethod(
-                "getInfo",
-                streamingServiceClass,
-                String::class.java
-            )
-            method.invoke(null, ServiceList.YouTube, url)
-        } catch (e: Throwable) {
-            try {
-                val method = StreamInfo::class.java.getMethod("getInfo", String::class.java)
-                method.invoke(null, url)
-            } catch (e2: Throwable) {
-                null
-            }
-        }
+        val muxedOptions = mutableListOf<Pair<Int, StreamOption>>()
+        val videoOnlyOptions = mutableListOf<Pair<Int, StreamOption>>()
 
-        if (infoObj == null) {
-            return@withContext StreamData("", emptyList())
-        }
+        for (s in info.videoStreams) {
+            if (!s.isUrl) continue
+            val content = s.content
+            if (content.isNullOrBlank()) continue
 
-        val title = try {
-            infoObj.javaClass.getMethod("getName").invoke(infoObj) as? String
-        } catch (e: Throwable) {
-            null
-        } ?: ""
+            val res = s.resolution.substringBefore('p').toIntOrNull() ?: 0
+            val suffix = s.format?.suffix ?: "mp4"
 
-        val videoList: List<Any> = try {
-            @Suppress("UNCHECKED_CAST")
-            infoObj.javaClass.getMethod("getVideoStreams").invoke(infoObj) as? List<Any>
-        } catch (e: Throwable) {
-            null
-        } ?: emptyList()
-
-        val muxedList = mutableListOf<Pair<Int, StreamOption>>()
-        val videoOnlyList = mutableListOf<Pair<Int, StreamOption>>()
-
-        for (v in videoList) {
-            val isUrl = try {
-                v.javaClass.getMethod("isUrl").invoke(v) as? Boolean
-            } catch (e: Throwable) {
-                null
-            } ?: false
-            if (!isUrl) continue
-
-            val content = try {
-                v.javaClass.getMethod("getContent").invoke(v) as? String
-            } catch (e: Throwable) {
-                null
-            } ?: ""
-            if (content.isBlank()) continue
-
-            val isVideoOnly = try {
-                v.javaClass.getMethod("isVideoOnly").invoke(v) as? Boolean
-            } catch (e: Throwable) {
-                null
-            } ?: false
-
-            val resolution = try {
-                v.javaClass.getMethod("getResolution").invoke(v) as? String
-            } catch (e: Throwable) {
-                null
-            } ?: "720p"
-
-            val resInt = resolution.substringBefore('p').toIntOrNull() ?: 0
-
-            val suffix = try {
-                val fmt = v.javaClass.getMethod("getFormat").invoke(v)
-                fmt?.javaClass?.getMethod("getSuffix")?.invoke(fmt) as? String
-            } catch (e: Throwable) {
-                null
-            } ?: "mp4"
-
-            val option = StreamOption(
-                label = if (!isVideoOnly) "فيديو $resolution • مع الصوت" else "فيديو $resolution",
-                url = content,
-                isAudio = false,
-                extension = suffix,
-                sortValue = resInt
-            )
-
-            if (!isVideoOnly) {
-                muxedList.add(resInt to option)
+            if (!s.isVideoOnly) {
+                muxedOptions.add(
+                    res to StreamOption(
+                        label = "فيديو ${s.resolution} • مع الصوت",
+                        url = content,
+                        isAudio = false,
+                        extension = suffix,
+                        sortValue = res
+                    )
+                )
             } else {
-                videoOnlyList.add(resInt to option)
+                videoOnlyOptions.add(
+                    res to StreamOption(
+                        label = "فيديو ${s.resolution} (بدون صوت)",
+                        url = content,
+                        isAudio = false,
+                        extension = suffix,
+                        sortValue = res
+                    )
+                )
             }
         }
 
-        if (muxedList.isNotEmpty()) {
-            muxedList.sortByDescending { pair -> pair.first }
-            for (pair in muxedList) {
-                options.add(pair.second)
-            }
-        } else {
-            videoOnlyList.sortByDescending { pair -> pair.first }
-            for (pair in videoOnlyList) {
-                options.add(pair.second)
-            }
-        }
-
-        val audioList: List<Any> = try {
-            @Suppress("UNCHECKED_CAST")
-            infoObj.javaClass.getMethod("getAudioStreams").invoke(infoObj) as? List<Any>
-        } catch (e: Throwable) {
-            null
-        } ?: emptyList()
-
-        val audioListSorted = mutableListOf<Pair<Int, StreamOption>>()
-
-        for (a in audioList) {
-            val isUrl = try {
-                a.javaClass.getMethod("isUrl").invoke(a) as? Boolean
-            } catch (e: Throwable) {
-                null
-            } ?: false
-            if (!isUrl) continue
-
-            val content = try {
-                a.javaClass.getMethod("getContent").invoke(a) as? String
-            } catch (e: Throwable) {
-                null
-            } ?: ""
-            if (content.isBlank()) continue
-
-            val bitrate = try {
-                a.javaClass.getMethod("getAverageBitrate").invoke(a) as? Int
-            } catch (e: Throwable) {
-                null
-            } ?: 128
-
-            val suffix = try {
-                val fmt = a.javaClass.getMethod("getFormat").invoke(a)
-                fmt?.javaClass?.getMethod("getSuffix")?.invoke(fmt) as? String
-            } catch (e: Throwable) {
-                null
-            } ?: "m4a"
-
-            val option = StreamOption(
-                label = "صوت فقط • $bitrate kbps",
-                url = content,
-                isAudio = true,
-                extension = suffix,
-                sortValue = bitrate
-            )
-            audioListSorted.add(bitrate to option)
-        }
-
-        audioListSorted.sortByDescending { pair -> pair.first }
-        var addedAudio = 0
-        for (pair in audioListSorted) {
-            if (addedAudio >= 5) break
+        val chosenVideos = if (muxedOptions.isNotEmpty()) muxedOptions else videoOnlyOptions
+        chosenVideos.sortByDescending { it.first }
+        for (pair in chosenVideos) {
             options.add(pair.second)
-            addedAudio++
         }
 
-        StreamData(title, options)
+        val audioOptions = mutableListOf<Pair<Int, StreamOption>>()
+        for (a in info.audioStreams) {
+            if (!a.isUrl) continue
+            val content = a.content
+            if (content.isNullOrBlank()) continue
+
+            val bitrate = a.averageBitrate
+            val suffix = a.format?.suffix ?: "m4a"
+            audioOptions.add(
+                bitrate to StreamOption(
+                    label = "صوت فقط • $bitrate kbps",
+                    url = content,
+                    isAudio = true,
+                    extension = suffix,
+                    sortValue = bitrate
+                )
+            )
+        }
+
+        audioOptions.sortByDescending { it.first }
+        var count = 0
+        for (pair in audioOptions) {
+            if (count >= 5) break
+            options.add(pair.second)
+            count++
+        }
+
+        StreamData(info.name ?: "", options)
     }
 }
