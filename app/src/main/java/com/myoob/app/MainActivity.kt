@@ -471,7 +471,7 @@ fun SearchTab(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
- dp)
+ 18.dp
 )
 Spacer(modifier = Modifier.width(6.dp))
 Text(text = "تحميل")
