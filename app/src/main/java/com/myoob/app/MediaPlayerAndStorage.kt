@@ -62,15 +62,18 @@ fun DownloadsTab(
     onDeleteItem: (DownloadedMedia) -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "التنزيلات",
+            text = "التحميلات",
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
         )
+
         if (items.isEmpty()) {
             Text(
                 text = "لا توجد تنزيلات بعد.",
@@ -83,11 +86,17 @@ fun DownloadsTab(
             ) {
                 items(items, key = { it.id }) { item ->
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier.fillMaxWidth().clickable { onPlayItem(item) }
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPlayItem(item) }
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -158,13 +167,18 @@ fun MusicMiniPlayerBar(
         Column(modifier = Modifier.fillMaxWidth()) {
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clickable {
-                    val next = if (progress + 0.1f > 1f) 0f else progress + 0.1f
-                    onSeek(next)
-                }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clickable {
+                        val next = if (progress + 0.1f > 1f) 0f else progress + 0.1f
+                        onSeek(next)
+                    }
             )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -190,7 +204,7 @@ fun MusicMiniPlayerBar(
                 IconButton(onClick = onTogglePlay) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "تشغيل أو إيقاف",
+                        contentDescription = "تشغيل / إيقاف",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -232,7 +246,9 @@ fun FullVideoPlayerDialog(
         Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -272,15 +288,15 @@ suspend fun performDownload(
     onProgress: (Float) -> Unit
 ): Result<DownloadedMedia> = withContext(Dispatchers.IO) {
     runCatching {
-        val response = DownloaderImpl.instance.execute(url = url, method = "GET")
+        val response = DownloaderImpl.instance.openStream(url)
         if (!response.isSuccessful) error("HTTP ${response.code}")
-        val body = response.body ?: error("محتوى فارغ")
+        val body = response.body ?: error("جسم فارغ")
         val totalBytes = body.contentLength()
 
         val baseDir = Environment.getExternalStoragePublicDirectory(
             if (audioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
         )
-        val outFolder = File(baseDir, "MYoob").apply { mkdirs() }
+        val outFolder = File(baseDir, "Myoob").apply { mkdirs() }
         val ext = if (audioOnly) "mp3" else "mp4"
         val safeBase = customTitle
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -319,11 +335,11 @@ suspend fun performDownload(
 
 suspend fun loadSavedFiles(): List<DownloadedMedia> = withContext(Dispatchers.IO) {
     val folders = listOf(
-        true to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "MYoob"),
-        false to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "MYoob")
+        true to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Myoob"),
+        false to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Myoob")
     )
     val results = mutableListOf<DownloadedMedia>()
-    folders.forEach { (isAudio, dir) ->
+    for ((isAudio, dir) in folders) {
         if (dir.exists() && dir.isDirectory) {
             dir.listFiles()?.filter { it.isFile }?.forEach { file ->
                 val sizeMb = String.format(Locale.US, "%.2f", file.length() / (1024.0 * 1024.0))
