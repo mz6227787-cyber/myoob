@@ -1,8 +1,11 @@
 package com.myoob.app
 
+import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -29,8 +33,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -51,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,7 +77,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -91,6 +102,9 @@ private val YouTubeDarkColors = darkColorScheme(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+        }
         setContent {
             MaterialTheme(colorScheme = YouTubeDarkColors) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -106,7 +120,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
 fun formatDuration(sec: Long): String {
     if (sec <= 0L) return ""
     val h = sec / 3600
@@ -162,7 +175,7 @@ fun MyoobYouTubeApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableStateOf(0) } // 0=الرئيسية 1=البحث 2=التحميلات
+    var tab by remember { mutableStateOf(0) }
     var homeCategory by remember { mutableStateOf("all") }
     var homeItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var loadingHome by remember { mutableStateOf(false) }
@@ -172,6 +185,11 @@ fun MyoobYouTubeApp() {
     var searchItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    var musicQuery by remember { mutableStateOf("") }
+    var musicCategory by remember { mutableStateOf("all") }
+    var musicItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var loadingMusic by remember { mutableStateOf(false) }
 
     var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
     var streamData by remember { mutableStateOf<StreamData?>(null) }
@@ -184,6 +202,39 @@ fun MyoobYouTubeApp() {
     var playingTitle by remember { mutableStateOf<String?>(null) }
     var playingUri by remember { mutableStateOf<Uri?>(null) }
 
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    var showMiniPlayer by remember { mutableStateOf(false) }
+    var activeTrackTitle by remember { mutableStateOf("") }
+    var activeTrackQuality by remember { mutableStateOf("") }
+    var isPlaying by remember { mutableStateOf(false) }
+    var playbackProgress by remember { mutableStateOf(0f) }
+
+    DisposableEffect(Unit) {
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener({
+            runCatching { controller = future.get() }
+        }, ContextCompat.getMainExecutor(context))
+        onDispose {
+            MediaController.releaseFuture(future)
+        }
+    }
+
+    LaunchedEffect(showMiniPlayer) {
+        while (showMiniPlayer) {
+            val c = controller
+            if (c != null) {
+                isPlaying = c.isPlaying
+                val dur = c.duration
+                val pos = c.currentPosition
+                if (dur > 0) {
+                    playbackProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+            delay(500)
+        }
+    }
+
     LaunchedEffect(Unit) {
         downloadedFiles = loadSavedFiles()
     }
@@ -194,8 +245,77 @@ fun MyoobYouTubeApp() {
         loadingHome = false
     }
 
+    LaunchedEffect(tab, musicCategory) {
+        if (tab == 1) {
+            loadingMusic = true
+            val q = when (musicCategory) {
+                "arabic" -> "أغاني عربية مشهورة"
+                "foreign" -> "top english songs 2026"
+                "rap" -> "راب عربي"
+                "mahragan" -> "مهرجانات 2026"
+                "romantic" -> "أغاني رومانسية هادئة"
+                else -> "أغاني عربية مشهورة 2026"
+            }
+            musicItems = runCatching {
+                YouTubeRepo.searchWithFilter(q, "music")
+            }.getOrDefault(emptyList())
+            loadingMusic = false
+        }
+    }
+
+    fun playAudioInBackground(item: VideoItem, preferredUrl: String? = null, preferredLabel: String? = null) {
+        scope.launch {
+            try {
+                val urlToPlay: String
+                val labelToShow: String
+                val titleToShow: String
+                if (!preferredUrl.isNullOrBlank()) {
+                    urlToPlay = preferredUrl
+                    labelToShow = preferredLabel ?: "صوت"
+                    titleToShow = item.title
+                } else {
+                    val data = YouTubeRepo.streams(item.url)
+                    val audioOpt = data.options.firstOrNull { it.isAudio } ?: data.options.firstOrNull()
+                    if (audioOpt == null) {
+                        errorMsg = "تعذر جلب رابط الصوت"
+                        return@launch
+                    }
+                    urlToPlay = audioOpt.url
+                    labelToShow = audioOpt.label
+                    titleToShow = data.title.ifBlank { item.title }
+                }
+
+                val c = controller
+                if (c != null) {
+                    val mediaItem = MediaItem.Builder()
+                        .setUri(urlToPlay)
+                        .setMediaMetadata(
+                            MediaMetadata.Builder()
+                                .setTitle(titleToShow)
+                                .setArtist(item.channel.ifBlank { "Myoob Music" })
+                                .setArtworkUri(item.thumbnail?.let { Uri.parse(it) })
+                                .build()
+                        )
+                        .build()
+                    c.setMediaItem(mediaItem)
+                    c.prepare()
+                    c.play()
+                    activeTrackTitle = titleToShow
+                    activeTrackQuality = labelToShow
+                    showMiniPlayer = true
+                    selectedVideo = null
+                    streamData = null
+                } else {
+                    playingTitle = titleToShow
+                    playingUri = Uri.parse(urlToPlay)
+                }
+            } catch (e: Exception) {
+                errorMsg = "خطأ في التشغيل: ${e.message}"
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // الشريط العلوي زي يوتيوب
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -211,9 +331,16 @@ fun MyoobYouTubeApp() {
             )
             Spacer(modifier = Modifier.width(10.dp))
             OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("ابحث في يوتيوب...", fontSize = 14.sp) },
+                value = if (tab == 1) musicQuery else query,
+                onValueChange = {
+                    if (tab == 1) musicQuery = it else query = it
+                },
+                placeholder = {
+                    Text(
+                        if (tab == 1) "ابحث عن أغنية أو فنان..." else "ابحث في يوتيوب...",
+                        fontSize = 14.sp
+                    )
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(50.dp),
@@ -223,18 +350,34 @@ fun MyoobYouTubeApp() {
             Spacer(modifier = Modifier.width(6.dp))
             IconButton(
                 onClick = {
-                    if (query.isNotBlank() && !isSearching) {
-                        tab = 1
-                        scope.launch {
-                            isSearching = true
-                            errorMsg = null
-                            searchItems = emptyList()
-                            try {
-                                searchItems = YouTubeRepo.searchWithFilter(query, searchFilter)
-                            } catch (e: Exception) {
-                                errorMsg = "خطأ في البحث: ${e.message}"
-                            } finally {
-                                isSearching = false
+                    if (tab == 1) {
+                        if (musicQuery.isNotBlank() && !loadingMusic) {
+                            scope.launch {
+                                loadingMusic = true
+                                errorMsg = null
+                                try {
+                                    musicItems = YouTubeRepo.searchWithFilter(musicQuery, "music")
+                                } catch (e: Exception) {
+                                    errorMsg = "خطأ في البحث: ${e.message}"
+                                } finally {
+                                    loadingMusic = false
+                                }
+                            }
+                        }
+                    } else {
+                        if (query.isNotBlank() && !isSearching) {
+                            tab = 2
+                            scope.launch {
+                                isSearching = true
+                                errorMsg = null
+                                searchItems = emptyList()
+                                try {
+                                    searchItems = YouTubeRepo.searchWithFilter(query, searchFilter)
+                                } catch (e: Exception) {
+                                    errorMsg = "خطأ في البحث: ${e.message}"
+                                } finally {
+                                    isSearching = false
+                                }
                             }
                         }
                     }
@@ -248,10 +391,18 @@ fun MyoobYouTubeApp() {
             }
         }
 
+        errorMsg?.let { msg ->
+            Text(
+                text = msg,
+                color = Color(0xFFFF6B6B),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 0 -> {
-                    // الرئيسية: أقسام + فيديوهات
                     Column(modifier = Modifier.fillMaxSize()) {
                         val categories = listOf(
                             "all" to "الرئيسية",
@@ -264,7 +415,7 @@ fun MyoobYouTubeApp() {
                         LazyRow(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
                             items(categories) { (key, label) ->
                                 val selected = homeCategory == key
@@ -294,22 +445,25 @@ fun MyoobYouTubeApp() {
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 items(homeItems, key = { it.url }) { item ->
-                                    YouTubeVideoCard(item = item) {
-                                        scope.launch {
-                                            selectedVideo = item
-                                            loadingStreams = true
-                                            streamData = null
-                                            errorMsg = null
-                                            try {
-                                                streamData = YouTubeRepo.streams(item.url)
-                                            } catch (e: Exception) {
-                                                errorMsg = "فشل جلب الجودات: ${e.message}"
-                                                selectedVideo = null
-                                            } finally {
-                                                loadingStreams = false
+                                    YouTubeVideoCard(
+                                        item = item,
+                                        onClick = {
+                                            scope.launch {
+                                                selectedVideo = item
+                                                loadingStreams = true
+                                                streamData = null
+                                                errorMsg = null
+                                                try {
+                                                    streamData = YouTubeRepo.streams(item.url)
+                                                } catch (e: Exception) {
+                                                    errorMsg = "فشل جلب الجودات: ${e.message}"
+                                                    selectedVideo = null
+                                                } finally {
+                                                    loadingStreams = false
+                                                }
                                             }
                                         }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -317,7 +471,76 @@ fun MyoobYouTubeApp() {
                 }
 
                 1 -> {
-                    // شاشة البحث
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val mCats = listOf(
+                            "all" to "الكل",
+                            "arabic" to "عربي",
+                            "foreign" to "أجنبي",
+                            "rap" to "راب",
+                            "mahragan" to "مهرجانات",
+                            "romantic" to "رومانسي"
+                        )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            items(mCats) { (key, label) ->
+                                val selected = musicCategory == key
+                                Button(
+                                    onClick = { musicCategory = key },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (selected) Color(0xFFFF0000) else Color(0xFF272727),
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(20.dp)
+                                ) {
+                                    Text(label, fontSize = 13.sp)
+                                }
+                            }
+                        }
+
+                        if (loadingMusic) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = Color(0xFFFF0000))
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(musicItems, key = { it.url }) { item ->
+                                    MusicSongRow(
+                                        item = item,
+                                        onPlay = { playAudioInBackground(item) },
+                                        onDownloadClick = {
+                                            scope.launch {
+                                                selectedVideo = item
+                                                loadingStreams = true
+                                                streamData = null
+                                                errorMsg = null
+                                                try {
+                                                    streamData = YouTubeRepo.streams(item.url)
+                                                } catch (e: Exception) {
+                                                    errorMsg = "فشل جلب الجودات: ${e.message}"
+                                                    selectedVideo = null
+                                                } finally {
+                                                    loadingStreams = false
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
                     Column(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -371,38 +594,36 @@ fun MyoobYouTubeApp() {
                             }
                         }
 
-                        errorMsg?.let {
-                            Text(text = it, color = Color.Red, fontSize = 13.sp)
-                        }
-
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             items(searchItems, key = { it.url }) { item ->
-                                YouTubeVideoCard(item = item) {
-                                    scope.launch {
-                                        selectedVideo = item
-                                        loadingStreams = true
-                                        streamData = null
-                                        errorMsg = null
-                                        try {
-                                            streamData = YouTubeRepo.streams(item.url)
-                                        } catch (e: Exception) {
-                                            errorMsg = "فشل جلب الجودات: ${e.message}"
-                                            selectedVideo = null
-                                        } finally {
-                                            loadingStreams = false
+                                YouTubeVideoCard(
+                                    item = item,
+                                    onClick = {
+                                        scope.launch {
+                                            selectedVideo = item
+                                            loadingStreams = true
+                                            streamData = null
+                                            errorMsg = null
+                                            try {
+                                                streamData = YouTubeRepo.streams(item.url)
+                                            } catch (e: Exception) {
+                                                errorMsg = "فشل جلب الجودات: ${e.message}"
+                                                selectedVideo = null
+                                            } finally {
+                                                loadingStreams = false
+                                            }
                                         }
                                     }
-                                }
+                                )
                             }
                         }
                     }
                 }
 
                 else -> {
-                    // التحميلات
                     DownloadsTab(
                         items = downloadedFiles,
                         onPlayItem = { media ->
@@ -425,7 +646,33 @@ fun MyoobYouTubeApp() {
             }
         }
 
-        // شريط التنقل السفلي
+        if (showMiniPlayer && activeTrackTitle.isNotBlank()) {
+            MusicMiniPlayerBar(
+                title = activeTrackTitle,
+                qualityLabel = activeTrackQuality,
+                isPlaying = isPlaying,
+                progress = playbackProgress,
+                onTogglePlay = {
+                    val c = controller
+                    if (c != null) {
+                        if (c.isPlaying) c.pause() else c.play()
+                    }
+                },
+                onSeek = { frac ->
+                    val c = controller
+                    val dur = c?.duration ?: 0L
+                    if (c != null && dur > 0) {
+                        c.seekTo((dur * frac).toLong())
+                    }
+                },
+                onClose = {
+                    controller?.stop()
+                    showMiniPlayer = false
+                    activeTrackTitle = ""
+                }
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -441,24 +688,29 @@ fun MyoobYouTubeApp() {
                 onClick = { tab = 0 }
             )
             BottomNavItem(
-                icon = Icons.Default.Search,
-                label = "البحث",
+                icon = Icons.Default.LibraryMusic,
+                label = "Music",
                 selected = tab == 1,
                 onClick = { tab = 1 }
             )
             BottomNavItem(
+                icon = Icons.Default.Search,
+                label = "البحث",
+                selected = tab == 2,
+                onClick = { tab = 2 }
+            )
+            BottomNavItem(
                 icon = Icons.Default.List,
                 label = "التحميلات",
-                selected = tab == 2,
+                selected = tab == 3,
                 onClick = {
-                    tab = 2
+                    tab = 3
                     scope.launch { downloadedFiles = loadSavedFiles() }
                 }
             )
         }
     }
 
-    // نافذة اختيار الجودة والتشغيل والتحميل
     if (loadingStreams || selectedVideo != null) {
         Dialog(
             onDismissRequest = {
@@ -524,10 +776,21 @@ fun MyoobYouTubeApp() {
                                             ) {
                                                 Button(
                                                     onClick = {
-                                                        playingTitle = data.title
-                                                        playingUri = Uri.parse(option.url)
-                                                        selectedVideo = null
-                                                        streamData = null
+                                                        if (option.isAudio) {
+                                                            val v = selectedVideo
+                                                            if (v != null) {
+                                                                playAudioInBackground(
+                                                                    item = v,
+                                                                    preferredUrl = option.url,
+                                                                    preferredLabel = option.label
+                                                                )
+                                                            }
+                                                        } else {
+                                                            playingTitle = data.title
+                                                            playingUri = Uri.parse(option.url)
+                                                            selectedVideo = null
+                                                            streamData = null
+                                                        }
                                                     },
                                                     modifier = Modifier.weight(1f),
                                                     enabled = downloadProgress == null,
@@ -536,7 +799,7 @@ fun MyoobYouTubeApp() {
                                                     ),
                                                     shape = RoundedCornerShape(8.dp)
                                                 ) {
-                                                    Text("تشغيل")
+                                                    Text(if (option.isAudio) "تشغيل بالخلفية" else "تشغيل")
                                                 }
 
                                                 OutlinedButton(
@@ -631,6 +894,70 @@ fun MyoobYouTubeApp() {
 }
 
 @Composable
+fun MusicSongRow(
+    item: VideoItem,
+    onPlay: () -> Unit,
+    onDownloadClick: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clickable { onPlay() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NetworkThumbnail(
+                url = item.thumbnail,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = item.channel,
+                    color = Color(0xFFAAAAAA),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onPlay) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "تشغيل",
+                    tint = Color(0xFFFF0000),
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            IconButton(onClick = onDownloadClick) {
+                Icon(
+                    imageVector = Icons.Default.List,
+                    contentDescription = "تحميل",
+                    tint = Color.White
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun YouTubeVideoCard(
     item: VideoItem,
     onClick: () -> Unit
@@ -670,18 +997,27 @@ fun YouTubeVideoCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFCC0000)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = item.channel.take(1).ifBlank { "M" },
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
+            if (!item.channelAvatar.isNullOrBlank()) {
+                NetworkThumbnail(
+                    url = item.channelAvatar,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFCC0000)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = item.channel.take(1).ifBlank { "M" },
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -717,7 +1053,7 @@ fun BottomNavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
         Icon(
             imageVector = icon,
