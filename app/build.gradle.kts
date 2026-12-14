@@ -49,6 +49,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
 
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.24.8")
+    // تم ترقية المكتبة إلى الإصدار الأحدث لحل مشكلة إعادة تحميل الصفحة
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.25.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 }
