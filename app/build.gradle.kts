@@ -16,6 +16,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -47,5 +48,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
-}
 
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.24.8")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
+}
