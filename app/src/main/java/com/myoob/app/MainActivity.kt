@@ -159,10 +159,12 @@ fun AppRoot() {
     LaunchedEffect(currentAudioTitle, isAudioPlaying) {
         while (isAudioPlaying && currentAudioTitle != null) {
             val dur = audioPlayer.duration
-            if (dur > 0) {
-                audioProgress = (audioPlayer.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            if (dur > 0L) {
+                val pos = audioPlayer.currentPosition.toFloat()
+                val total = dur.toFloat()
+                audioProgress = (pos / total).coerceIn(0f, 1f)
             }
-            delay(400)
+            delay(400L)
         }
     }
 
@@ -198,19 +200,21 @@ fun AppRoot() {
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             Column {
-                if (currentAudioTitle != null) {
+                val playingTitle = currentAudioTitle
+                if (playingTitle != null) {
                     MusicMiniPlayerBar(
-                        title = currentAudioTitle!!,
+                        title = playingTitle,
                         qualityLabel = currentAudioQuality,
                         isPlaying = isAudioPlaying,
                         progress = audioProgress,
                         onTogglePlay = {
                             if (audioPlayer.isPlaying) audioPlayer.pause() else audioPlayer.play()
                         },
-                        onSeek = { nextFraction ->
+                        onSeek = { nextFraction: Float ->
                             val dur = audioPlayer.duration
-                            if (dur > 0) {
-                                audioPlayer.seekTo((dur * nextFraction).toLong())
+                            if (dur > 0L) {
+                                val targetMs = (dur.toFloat() * nextFraction).toLong()
+                                audioPlayer.seekTo(targetMs)
                                 audioProgress = nextFraction
                             }
                         },
@@ -224,4 +228,250 @@ fun AppRoot() {
                 }
                 NavigationBar {
                     labels.forEachIndexed { index, label ->
-                        
+                        NavigationBarItem(
+                            selected = tab == index,
+                            onClick = { tab = index },
+                            icon = { },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            when (tab) {
+                0 -> SearchTab(
+                    onPlayItem = { video ->
+                        val isAudio = video.url.endsWith(".mp3")
+                        playMedia(
+                            uri = Uri.parse(video.url),
+                            title = video.title,
+                            isAudio = isAudio,
+                            qualityLabel = if (isAudio) "320kbps" else "720p"
+                        )
+                    },
+                    onDownloadItem = { video ->
+                        scope.launch {
+                            val streamData = YouTubeRepo.streams(video.url)
+                            val opts = streamData.options.sortedByDescending { it.sortValue }
+                            availableOptions = opts
+                            val firstOpt = opts.firstOrNull()
+                            draftTitle = streamData.title
+                            draftLink = firstOpt?.url ?: video.url
+                            draftAudioOnly = firstOpt?.isAudio ?: video.url.endsWith(".mp3")
+                            draftQuality = firstOpt?.label ?: if (draftAudioOnly) "320kbps" else "720p"
+                            statusMessage = "تم نقل (${streamData.title}) إلى شاشة التحميل."
+                            tab = 1
+                        }
+                    },
+                    onCopyLink = { video ->
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("MYoob Link", video.url))
+                        statusMessage = "تم نسخ الرابط: ${video.title}"
+                    }
+                )
+
+                1 -> DownloaderTab(
+                    link = draftLink,
+                    onLinkChange = { draftLink = it },
+                    title = draftTitle,
+                    onTitleChange = { draftTitle = it },
+                    audioOnly = draftAudioOnly,
+                    onAudioOnlyChange = { draftAudioOnly = it },
+                    selectedQuality = draftQuality,
+                    onQualityChange = { draftQuality = it },
+                    options = availableOptions,
+                    isDownloading = isDownloading,
+                    progress = downloadProgress,
+                    statusMessage = statusMessage,
+                    onStartDownload = { rawUrl, customTitle, audioOnly, quality ->
+                        val cleanUrl = rawUrl.trim()
+                        if (cleanUrl.isEmpty()) {
+                            statusMessage = "من فضلك أدخل أو الصق رابطاً أولاً."
+                            return@DownloaderTab
+                        }
+                        scope.launch {
+                            isDownloading = true
+                            downloadProgress = 0.05f
+                            statusMessage = "جاري التحميل ($quality)..."
+                            val result = performDownload(
+                                url = cleanUrl,
+                                customTitle = customTitle.trim(),
+                                audioOnly = audioOnly,
+                                qualityLabel = quality,
+                                onProgress = { p -> downloadProgress = p }
+                            )
+                            isDownloading = false
+                            result.onSuccess { saved ->
+                                downloads.add(0, saved)
+                                statusMessage = "تم حفظ الملف: ${saved.title}"
+                                tab = 2
+                            }.onFailure { err ->
+                                statusMessage = "تعذر التحميل: ${err.localizedMessage ?: "تحقق من الرابط"}"
+                            }
+                        }
+                    }
+                )
+
+                else -> DownloadsTab(
+                    items = downloads,
+                    onPlayItem = { media ->
+                        playMedia(
+                            uri = Uri.fromFile(File(media.filePath)),
+                            title = media.title,
+                            isAudio = media.isAudio,
+                            qualityLabel = media.qualityLabel
+                        )
+                    },
+                    onShareItem = { media ->
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = if (media.isAudio) "audio/*" else "video/*"
+                            putExtra(Intent.EXTRA_STREAM, Uri.fromFile(File(media.filePath)))
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة ${media.title}"))
+                    },
+                    onDeleteItem = { media ->
+                        val file = File(media.filePath)
+                        if (file.exists()) {
+                            file.delete()
+                        }
+                        downloads.remove(media)
+                        statusMessage = "تم حذف الملف: ${media.title}"
+                    }
+                )
+            }
+
+            val videoUri = activeVideoUri
+            if (videoUri != null) {
+                FullVideoPlayerDialog(
+                    title = activeVideoTitle,
+                    mediaUri = videoUri,
+                    onDismiss = { activeVideoUri = null }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchTab(
+    onPlayItem: (VideoItem) -> Unit,
+    onDownloadItem: (VideoItem) -> Unit,
+    onCopyLink: (VideoItem) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var musicOnly by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+
+    LaunchedEffect(query, musicOnly) {
+        results = YouTubeRepo.search(query = query, music = musicOnly)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "بحث واستكشاف",
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("ابحث عن فيديو أو صوت...") },
+            leadingIcon = {
+                Icon(imageVector = Icons.Default.Search, contentDescription = null)
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "مسح")
+                    }
+                }
+            },
+            singleLine = true
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = !musicOnly,
+                onClick = { musicOnly = false },
+                label = { Text("فيديو") }
+            )
+            FilterChip(
+                selected = musicOnly,
+                onClick = { musicOnly = true },
+                label = { Text("صوت MP3") }
+            )
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(results, key = { it.url }) { item ->
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = if (musicOnly) Icons.Default.AudioFile else Icons.Default.VideoFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${item.channel} • ${item.durationSec} ثانية",
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(onClick = { onCopyLink(item) }) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "نسخ الرابط",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { onPlayItem(item) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+         
