@@ -218,7 +218,7 @@ fun AppRoot() {
                             selected = tab == index,
                             onClick = { tab = index },
                             icon = { },
-                            label = { Text(label) }
+                            label = { Text(text = label) }
                         )
                     }
                 }
@@ -375,7 +375,7 @@ fun SearchTab(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("ابحث عن فيديو أو صوت...") },
+            label = { Text(text = "ابحث عن فيديو أو صوت...") },
             leadingIcon = {
                 Icon(imageVector = Icons.Default.Search, contentDescription = null)
             },
@@ -392,12 +392,12 @@ fun SearchTab(
             FilterChip(
                 selected = !musicOnly,
                 onClick = { musicOnly = false },
-                label = { Text("فيديو") }
+                label = { Text(text = "فيديو") }
             )
             FilterChip(
                 selected = musicOnly,
                 onClick = { musicOnly = true },
-                label = { Text("صوت MP3") }
+                label = { Text(text = "صوت MP3") }
             )
         }
         LazyColumn(
@@ -464,11 +464,20 @@ fun SearchTab(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("تشغيل")
+                                Text(text = "تشغيل")
                             }
                             OutlinedButton(
                                 onClick = { onDownloadItem(item) },
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    i
+ dp)
+)
+Spacer(modifier = Modifier.width(6.dp))
+Text(text = "تحميل")
+}
+}
+}
+}
+}
+        } 
