@@ -62,18 +62,283 @@ fun DownloadsTab(
     onDeleteItem: (DownloadedMedia) -> Unit
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            "التنزيلات",
+            text = "التنزيلات",
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
         )
         if (items.isEmpty()) {
             Text(
-                "لا توجد تنزيلات بعد.",
-                color = MaterialTheme
+                text = "لا توجد تنزيلات بعد.",
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(items, key = { it.id }) { item ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.fillMaxWidth().clickable { onPlayItem(item) }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (item.isAudio) Icons.Default.AudioFile else Icons.Default.VideoFile,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${if (item.isAudio) "صوت" else "فيديو"} • ${item.qualityLabel} • ${item.sizeMb} MB",
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(onClick = { onPlayItem(item) }) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "تشغيل",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(onClick = { onShareItem(item) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "مشاركة",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(onClick = { onDeleteItem(item) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "حذف",
+                                    tint = Color(0xFFFF6B6B)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MusicMiniPlayerBar(
+    title: String,
+    qualityLabel: String,
+    isPlaying: Boolean,
+    progress: Float,
+    onTogglePlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 6.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clickable {
+                    val next = if (progress + 0.1f > 1f) 0f else progress + 0.1f
+                    onSeek(next)
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AudioFile,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "مشغل الموسيقى • $qualityLabel",
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        fontSize = 11.sp
+                    )
+                }
+                IconButton(onClick = onTogglePlay) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "تشغيل أو إيقاف",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "إغلاق المشغل",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FullVideoPlayerDialog(
+    title: String,
+    mediaUri: Uri,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val player = remember(mediaUri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(mediaUri))
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "إغلاق",
+                            tint = Color.White
+                        )
+                    }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+suspend fun performDownload(
+    url: String,
+    customTitle: String,
+    audioOnly: Boolean,
+    qualityLabel: String,
+    onProgress: (Float) -> Unit
+): Result<DownloadedMedia> = withContext(Dispatchers.IO) {
+    runCatching {
+        val response = DownloaderImpl.instance.execute(url = url, method = "GET")
+        if (!response.isSuccessful) error("HTTP ${response.code}")
+        val body = response.body ?: error("محتوى فارغ")
+        val totalBytes = body.contentLength()
+
+        val baseDir = Environment.getExternalStoragePublicDirectory(
+            if (audioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
+        )
+        val outFolder = File(baseDir, "MYoob").apply { mkdirs() }
+        val ext = if (audioOnly) "mp3" else "mp4"
+        val safeBase = customTitle
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(40)
+            .ifEmpty { "MYoob_${System.currentTimeMillis()}" }
+        val outFile = File(outFolder, "${safeBase}_$qualityLabel.$ext")
+
+        body.byteStream().use { input ->
+            FileOutputStream(outFile).use { output ->
+                val buffer = ByteArray(8 * 1024)
+                var read: Int
+                var totalRead = 0L
+                while (input.read(buffer).also { read = it } != -1) {
+                    output.write(buffer, 0, read)
+                    totalRead += read
+                    if (totalBytes > 0L) {
+                        val ratio = totalRead.toFloat() / totalBytes.toFloat()
+                        onProgress(ratio.coerceIn(0f, 1f))
+                    }
+                }
+                output.flush()
+            }
+        }
+
+        val sizeMb = String.format(Locale.US, "%.2f", outFile.length() / (1024.0 * 1024.0))
+        DownloadedMedia(
+            id = outFile.absolutePath,
+            title = outFile.nameWithoutExtension,
+            filePath = outFile.absolutePath,
+            isAudio = audioOnly,
+            qualityLabel = qualityLabel,
+            sizeMb = sizeMb
+        )
+    }
+}
+
+suspend fun loadSavedFiles(): List<DownloadedMedia> = withContext(Dispatchers.IO) {
+    val folders = listOf(
+        true to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "MYoob"),
+        false to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "MYoob")
+    )
+    val results = mutableListOf<DownloadedMedia>()
+    folders.forEach { (isAudio, dir) ->
+        if (dir.exists() && dir.isDirectory) {
+            dir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                val sizeMb = String.format(Locale.US, "%.2f", file.length() / (1024.0 * 1024.0))
+                results.add(
+                    DownloadedMedia(
+                        id = file.absolutePath,
+                        title = file.nameWithoutExtension,
+                        filePath = file.absolutePath,
+                        isAudio = isAudio,
+                        qualityLabel = if (isAudio) "MP3" else "HD",
+                        sizeMb = sizeMb
+                    )
+                )
+            }
+        }
+    }
+    results.sortedByDescending { File(it.filePath).lastModified() }
+}
