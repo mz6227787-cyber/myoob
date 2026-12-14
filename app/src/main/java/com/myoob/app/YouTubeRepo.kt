@@ -9,6 +9,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.net.URLDecoder
 
 data class VideoItem(
     val title: String,
@@ -54,13 +55,13 @@ object YouTubeRepo {
 
         for (item in items) {
             if (item is StreamInfoItem) {
-                val videoId = Regex("(?:v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
+                val videoId = Regex("(?:v=|youtu\\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
                     .find(item.url)?.groupValues?.getOrNull(1)
 
                 val thumbUrl = if (videoId != null) {
                     "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
                 } else {
-                    item.thumbnails.lastOrNull()?.url ?: item.thumbnails.firstOrNull()?.url
+                    item.thumbnails?.lastOrNull()?.url ?: item.thumbnails?.firstOrNull()?.url
                 }
 
                 val avatarUrl = try {
@@ -88,16 +89,35 @@ object YouTubeRepo {
     suspend fun trending(category: String = ""): List<VideoItem> =
         withContext(Dispatchers.IO) {
             start()
+            val filter: String
             val q = when (category) {
-                "music" -> "أغاني عربية مشهورة 2026"
-                "gaming" -> "ألعاب جيمنج"
-                "movies" -> "أفلام ومسلسلات"
-                "news" -> "أخبار"
-                "sports" -> "رياضة وكرة قدم"
-                else -> "فيديوهات ترند"
+                "music" -> {
+                    filter = YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
+                    "أغاني عربية مشهورة"
+                }
+                "gaming" -> {
+                    filter = YoutubeSearchQueryHandlerFactory.VIDEOS
+                    "ألعاب جيمنج"
+                }
+                "movies" -> {
+                    filter = YoutubeSearchQueryHandlerFactory.VIDEOS
+                    "أفلام ومسلسلات"
+                }
+                "news" -> {
+                    filter = YoutubeSearchQueryHandlerFactory.VIDEOS
+                    "أخبار"
+                }
+                "sports" -> {
+                    filter = YoutubeSearchQueryHandlerFactory.VIDEOS
+                    "رياضة وكرة قدم"
+                }
+                else -> {
+                    filter = YoutubeSearchQueryHandlerFactory.VIDEOS
+                    "فيديوهات ترند"
+                }
             }
             try {
-                doSearch(q, YoutubeSearchQueryHandlerFactory.VIDEOS)
+                doSearch(q, filter)
             } catch (e: Exception) {
                 emptyList()
             }
@@ -107,8 +127,11 @@ object YouTubeRepo {
         withContext(Dispatchers.IO) {
             start()
             try {
-                val q = if (music) "$query أغنية" else query
-                doSearch(q, YoutubeSearchQueryHandlerFactory.VIDEOS)
+                if (music) {
+                    doSearch(query, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)
+                } else {
+                    doSearch(query, YoutubeSearchQueryHandlerFactory.VIDEOS)
+                }
             } catch (e: Exception) {
                 emptyList()
             }
@@ -117,18 +140,34 @@ object YouTubeRepo {
     suspend fun searchWithFilter(query: String, filterKey: String): List<VideoItem> =
         withContext(Dispatchers.IO) {
             start()
-            val q = when (filterKey) {
-                "music" -> "$query أغنية"
-                "music_video" -> "$query كليب"
-                "live" -> "$query بث مباشر"
-                else -> query
+            val filter = when (filterKey) {
+                "music" -> YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
+                "music_video" -> YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS
+                "live" -> YoutubeSearchQueryHandlerFactory.STREAMS
+                else -> YoutubeSearchQueryHandlerFactory.VIDEOS
             }
-            doSearch(q, YoutubeSearchQueryHandlerFactory.VIDEOS)
+            doSearch(query, filter)
         }
 
     private fun extractVideoId(url: String): String? {
-        return Regex("(?:v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
+        return Regex("(?:v=|youtu\\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
             .find(url)?.groupValues?.getOrNull(1)
+    }
+
+    private fun parseCipherUrl(fmt: JSONObject): String {
+        val direct = fmt.optString("url", "")
+        if (direct.isNotBlank()) return direct
+
+        val cipher = fmt.optString("signatureCipher", "")
+        if (cipher.isBlank()) return ""
+
+        return try {
+            val decoded = URLDecoder.decode(cipher, "UTF-8")
+            val u = Regex("(?:^|&)url=([^&]+)").find(decoded)?.groupValues?.getOrNull(1) ?: ""
+            if (u.isNotBlank()) URLDecoder.decode(u, "UTF-8") else ""
+        } catch (e: Throwable) {
+            ""
+        }
     }
 
     private fun fetchViaInnerTube(videoId: String): StreamData? {
@@ -144,35 +183,34 @@ object YouTubeRepo {
                 "com.google.ios.youtube/19.29.1 (iPhone14,3; U; CPU iOS 15_6 like Mac OS X)"
             ),
             Triple(
-                "ANDROID",
-                "19.29.37",
-                "com.google.android.youtube/19.29.37 (Linux; U; Android 13) gzip"
+                "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                "2.0",
+                "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/6.0 TV Safari/537.36"
             )
         )
 
         for ((clientName, clientVersion, ua) in clients) {
-            val contextObj = JSONObject().apply {
-                put("client", JSONObject().apply {
-                    put("clientName", clientName)
-                    put("clientVersion", clientVersion)
-                    put("hl", "ar")
-                    put("gl", "EG")
-                    if (clientName == "ANDROID_VR") {
-                        put("androidSdkVersion", 32)
-                        put("osName", "Android")
-                        put("osVersion", "12L")
-                        put("deviceMake", "Oculus")
-                        put("deviceModel", "Quest 3")
-                    } else if (clientName == "IOS") {
-                        put("deviceMake", "Apple")
-                        put("deviceModel", "iPhone14,3")
-                        put("osName", "iPhone")
-                        put("osVersion", "15.6.0.19G71")
-                    }
-                })
+            val clientObj = JSONObject().apply {
+                put("clientName", clientName)
+                put("clientVersion", clientVersion)
+                put("hl", "ar")
+                put("gl", "EG")
+                if (clientName == "ANDROID_VR") {
+                    put("androidSdkVersion", 32)
+                    put("osName", "Android")
+                    put("osVersion", "12L")
+                    put("deviceMake", "Oculus")
+                    put("deviceModel", "Quest 3")
+                } else if (clientName == "IOS") {
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone14,3")
+                    put("osName", "iPhone")
+                    put("osVersion", "15.6.0.19G71")
+                }
             }
+
             val bodyJson = JSONObject().apply {
-                put("context", contextObj)
+                put("context", JSONObject().put("client", clientObj))
                 put("videoId", videoId)
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
@@ -196,45 +234,54 @@ object YouTubeRepo {
             val audio = mutableListOf<Pair<Int, StreamOption>>()
 
             fun parseFormat(fmt: JSONObject, isAdaptive: Boolean) {
-                val directUrl = fmt.optString("url", "")
+                val directUrl = parseCipherUrl(fmt)
                 if (directUrl.isBlank()) return
+
                 val mime = fmt.optString("mimeType", "")
                 val bitrate = fmt.optInt("bitrate", 128)
                 val qualityLabel = fmt.optString("qualityLabel", "")
                 val isAudio = mime.startsWith("audio/")
                 val isVideo = mime.startsWith("video/")
+
                 val ext = when {
                     mime.contains("mp4") -> if (isAudio) "m4a" else "mp4"
                     mime.contains("webm") -> "webm"
                     mime.contains("3gpp") -> "3gp"
                     else -> if (isAudio) "m4a" else "mp4"
                 }
+
                 if (isAudio) {
-                    audio.add(bitrate to StreamOption(
-                        label = "صوت فقط • ${bitrate / 1000} kbps",
-                        url = directUrl,
-                        isAudio = true,
-                        extension = ext,
-                        sortValue = bitrate
-                    ))
+                    audio.add(
+                        bitrate to StreamOption(
+                            label = "صوت فقط • ${bitrate / 1000} kbps",
+                            url = directUrl,
+                            isAudio = true,
+                            extension = ext,
+                            sortValue = bitrate
+                        )
+                    )
                 } else if (isVideo) {
                     val height = qualityLabel.substringBefore('p').toIntOrNull() ?: 0
                     if (!isAdaptive) {
-                        muxed.add(height to StreamOption(
-                            label = "فيديو ${qualityLabel.ifBlank { "فيديو" }} • مع الصوت",
-                            url = directUrl,
-                            isAudio = false,
-                            extension = ext,
-                            sortValue = height
-                        ))
+                        muxed.add(
+                            height to StreamOption(
+                                label = "فيديو ${qualityLabel.ifBlank { "فيديو" }} • مع الصوت",
+                                url = directUrl,
+                                isAudio = false,
+                                extension = ext,
+                                sortValue = height
+                            )
+                        )
                     } else {
-                        videoOnly.add(height to StreamOption(
-                            label = "فيديو ${qualityLabel.ifBlank { "فيديو" }}",
-                            url = directUrl,
-                            isAudio = false,
-                            extension = ext,
-                            sortValue = height
-                        ))
+                        videoOnly.add(
+                            height to StreamOption(
+                                label = "فيديو ${qualityLabel.ifBlank { "فيديو" }}",
+                                url = directUrl,
+                                isAudio = false,
+                                extension = ext,
+                                sortValue = height
+                            )
+                        )
                     }
                 }
             }
@@ -246,6 +293,7 @@ object YouTubeRepo {
                     parseFormat(obj, false)
                 }
             }
+
             val adaptiveArr = streamingData.optJSONArray("adaptiveFormats")
             if (adaptiveArr != null) {
                 for (i in 0 until adaptiveArr.length()) {
@@ -291,84 +339,105 @@ object YouTubeRepo {
 
     suspend fun streams(url: String): StreamData = withContext(Dispatchers.IO) {
         start()
+
+        // 1) المحاولة الأساسية عبر NewPipeExtractor v0.25.1
+        var primaryError: Throwable? = null
+        try {
+            val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+            val options = mutableListOf<StreamOption>()
+
+            val muxedOptions = mutableListOf<Pair<Int, StreamOption>>()
+            val videoOnlyOptions = mutableListOf<Pair<Int, StreamOption>>()
+
+            for (s in info.videoStreams) {
+                if (!s.isUrl) continue
+                val content = s.content
+                if (content.isNullOrBlank()) continue
+
+                val resStr = s.resolution ?: ""
+                val res = resStr.substringBefore('p').toIntOrNull() ?: 0
+                val suffix = s.format?.suffix ?: "mp4"
+
+                if (!s.isVideoOnly) {
+                    muxedOptions.add(
+                        res to StreamOption(
+                            label = "فيديو $resStr • مع الصوت",
+                            url = content,
+                            isAudio = false,
+                            extension = suffix,
+                            sortValue = res
+                        )
+                    )
+                } else {
+                    videoOnlyOptions.add(
+                        res to StreamOption(
+                            label = "فيديو $resStr (بدون صوت)",
+                            url = content,
+                            isAudio = false,
+                            extension = suffix,
+                            sortValue = res
+                        )
+                    )
+                }
+            }
+
+            if (muxedOptions.isNotEmpty()) {
+                muxedOptions.sortByDescending { it.first }
+                val seen = mutableSetOf<Int>()
+                for (pair in muxedOptions) {
+                    if (seen.add(pair.first)) options.add(pair.second)
+                }
+            } else if (videoOnlyOptions.isNotEmpty()) {
+                videoOnlyOptions.sortByDescending { it.first }
+                val seen = mutableSetOf<Int>()
+                for (pair in videoOnlyOptions) {
+                    if (seen.add(pair.first)) options.add(pair.second)
+                }
+            }
+
+            val audioOptions = mutableListOf<Pair<Int, StreamOption>>()
+            for (a in info.audioStreams) {
+                if (!a.isUrl) continue
+                val content = a.content
+                if (content.isNullOrBlank()) continue
+
+                val bitrate = a.averageBitrate
+                val suffix = a.format?.suffix ?: "m4a"
+                audioOptions.add(
+                    bitrate to StreamOption(
+                        label = "صوت فقط • $bitrate kbps",
+                        url = content,
+                        isAudio = true,
+                        extension = suffix,
+                        sortValue = bitrate
+                    )
+                )
+            }
+
+            audioOptions.sortByDescending { it.first }
+            var count = 0
+            for (pair in audioOptions) {
+                if (count >= 5) break
+                options.add(pair.second)
+                count++
+            }
+
+            if (options.isNotEmpty()) {
+                return@withContext StreamData(info.name ?: "", options)
+            }
+        } catch (t: Throwable) {
+            primaryError = t
+        }
+
+        // 2) محاولة سريعة احتياطية عبر InnerTube
         val vid = extractVideoId(url)
         if (vid != null) {
-            val fast = fetchViaInnerTube(vid)
-            if (fast != null && fast.options.isNotEmpty()) {
-                return@withContext fast
+            val fallback = fetchViaInnerTube(vid)
+            if (fallback != null && fallback.options.isNotEmpty()) {
+                return@withContext fallback
             }
         }
 
-        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
-        val options = mutableListOf<StreamOption>()
-
-        val muxedOptions = mutableListOf<Pair<Int, StreamOption>>()
-        val videoOnlyOptions = mutableListOf<Pair<Int, StreamOption>>()
-
-        for (s in info.videoStreams) {
-            if (!s.isUrl) continue
-            val content = s.content
-            if (content.isNullOrBlank()) continue
-
-            val res = s.resolution.substringBefore('p').toIntOrNull() ?: 0
-            val suffix = s.format?.suffix ?: "mp4"
-
-            if (!s.isVideoOnly) {
-                muxedOptions.add(
-                    res to StreamOption(
-                        label = "فيديو ${s.resolution} • مع الصوت",
-                        url = content,
-                        isAudio = false,
-                        extension = suffix,
-                        sortValue = res
-                    )
-                )
-            } else {
-                videoOnlyOptions.add(
-                    res to StreamOption(
-                        label = "فيديو ${s.resolution} (بدون صوت)",
-                        url = content,
-                        isAudio = false,
-                        extension = suffix,
-                        sortValue = res
-                    )
-                )
-            }
-        }
-
-        val chosenVideos = if (muxedOptions.isNotEmpty()) muxedOptions else videoOnlyOptions
-        chosenVideos.sortByDescending { it.first }
-        for (pair in chosenVideos) {
-            options.add(pair.second)
-        }
-
-        val audioOptions = mutableListOf<Pair<Int, StreamOption>>()
-        for (a in info.audioStreams) {
-            if (!a.isUrl) continue
-            val content = a.content
-            if (content.isNullOrBlank()) continue
-
-            val bitrate = a.averageBitrate
-            val suffix = a.format?.suffix ?: "m4a"
-            audioOptions.add(
-                bitrate to StreamOption(
-                    label = "صوت فقط • $bitrate kbps",
-                    url = content,
-                    isAudio = true,
-                    extension = suffix,
-                    sortValue = bitrate
-                )
-            )
-        }
-
-        audioOptions.sortByDescending { it.first }
-        var count = 0
-        for (pair in audioOptions) {
-            if (count >= 5) break
-            options.add(pair.second)
-            count++
-        }
-
-        StreamData(info.name ?: "", options)
+        throw primaryError ?: IllegalStateException("تعذر استخراج روابط التشغيل")
     }
 }
