@@ -46,7 +46,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -170,10 +172,8 @@ fun MusicMiniPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
-                    .clickable {
-                        val next = if (progress + 0.1f > 1f) 0f else progress + 0.1f
-                        onSeek(next)
-                    }
+                    .clickable { onSeek(if (progress + 0.1f > 1f) 0f else progress + 0.1f) },
+                color = Color(0xFFFF0000)
             )
             Row(
                 modifier = Modifier
@@ -196,7 +196,7 @@ fun MusicMiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "مشغل الموسيقى • $qualityLabel",
+                        text = "Myoob Music • $qualityLabel",
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                         fontSize = 11.sp
                     )
@@ -228,8 +228,15 @@ fun FullVideoPlayerDialog(
 ) {
     val context = LocalContext.current
     val player = remember(mediaUri) {
+        val ua = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(ua)
+            .setAllowCrossProtocolRedirects(true)
+        val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(MediaItem.fromUri(mediaUri))
+
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(mediaUri))
+            setMediaSource(mediaSource)
             prepare()
             playWhenReady = true
         }
