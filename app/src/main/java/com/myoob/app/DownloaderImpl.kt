@@ -1,5 +1,6 @@
 package com.myoob.app
 
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -62,6 +63,25 @@ class DownloaderImpl private constructor() : Downloader() {
             .header("User-Agent", USER_AGENT)
             .build()
         return client.newCall(request).execute()
+    }
+
+    fun postJson(url: String, jsonBody: String, extraHeaders: Map<String, String> = emptyMap()): String? {
+        val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val builder = Request.Builder()
+            .url(url)
+            .post(body)
+            .header("User-Agent", USER_AGENT)
+            .header("Content-Type", "application/json")
+        for ((k, v) in extraHeaders) {
+            builder.header(k, v)
+        }
+        return try {
+            client.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     companion object {
