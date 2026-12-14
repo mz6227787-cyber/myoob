@@ -1,30 +1,46 @@
 package com.myoob.app
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -32,7 +48,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,26 +59,47 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URL
+
+private val YouTubeDarkColors = darkColorScheme(
+    primary = Color(0xFFFF0000),
+    onPrimary = Color.White,
+    background = Color(0xFF0F0F0F),
+    surface = Color(0xFF181818),
+    surfaceVariant = Color(0xFF272727),
+    onBackground = Color.White,
+    onSurface = Color.White
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    MyoobApp()
+            MaterialTheme(colorScheme = YouTubeDarkColors) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        MyoobYouTubeApp()
+                    }
                 }
             }
         }
@@ -68,17 +107,71 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MyoobApp() {
+fun formatDuration(sec: Long): String {
+    if (sec <= 0L) return ""
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    val s = sec % 60
+    return if (h > 0) String.format("%d:%02d:%02d", h, m, s)
+    else String.format("%d:%02d", m, s)
+}
+
+@Composable
+fun NetworkThumbnail(url: String?, modifier: Modifier = Modifier) {
+    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(url) {
+        if (!url.isNullOrBlank()) {
+            bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = URL(url).openConnection()
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 10000
+                    BitmapFactory.decodeStream(conn.getInputStream())?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier.background(Color(0xFF272727)),
+        contentAlignment = Alignment.Center
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.5f),
+                modifier = Modifier.size(42.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun MyoobYouTubeApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var currentTab by remember { mutableStateOf(0) }
-    var query by remember { mutableStateOf("") }
-    var musicOnly by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(0) } // 0=الرئيسية 1=البحث 2=التحميلات
+    var homeCategory by remember { mutableStateOf("all") }
+    var homeItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var loadingHome by remember { mutableStateOf(false) }
 
+    var query by remember { mutableStateOf("") }
+    var searchFilter by remember { mutableStateOf("video") }
+    var searchItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
-    var searchResults by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
     var streamData by remember { mutableStateOf<StreamData?>(null) }
@@ -95,184 +188,289 @@ fun MyoobApp() {
         downloadedFiles = loadSavedFiles()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp)
-    ) {
+    LaunchedEffect(homeCategory) {
+        loadingHome = true
+        homeItems = runCatching { YouTubeRepo.trending(homeCategory) }.getOrDefault(emptyList())
+        loadingHome = false
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // الشريط العلوي زي يوتيوب
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0F0F0F))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Button(
-                onClick = { currentTab = 0 },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("البحث")
-            }
-            OutlinedButton(
+            Text(
+                text = "Myoob",
+                color = Color(0xFFFF0000),
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 22.sp
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("ابحث في يوتيوب...", fontSize = 14.sp) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(50.dp),
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            IconButton(
                 onClick = {
-                    currentTab = 1
-                    scope.launch { downloadedFiles = loadSavedFiles() }
-                },
-                modifier = Modifier.weight(1f)
+                    if (query.isNotBlank() && !isSearching) {
+                        tab = 1
+                        scope.launch {
+                            isSearching = true
+                            errorMsg = null
+                            searchItems = emptyList()
+                            try {
+                                searchItems = YouTubeRepo.searchWithFilter(query, searchFilter)
+                            } catch (e: Exception) {
+                                errorMsg = "خطأ في البحث: ${e.message}"
+                            } finally {
+                                isSearching = false
+                            }
+                        }
+                    }
+                }
             ) {
-                Text("التحميلات")
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "بحث",
+                    tint = Color.White
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        if (currentTab == 0) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text("اكتب اسم الفيديو أو الأغنية") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { musicOnly = !musicOnly }
-                ) {
-                    Checkbox(
-                        checked = musicOnly,
-                        onCheckedChange = { musicOnly = it }
-                    )
-                    Text("بحث في الأغاني والموسيقى فقط")
-                }
-
-                Button(
-                    onClick = {
-                        if (query.isNotBlank() && !isSearching) {
-                            scope.launch {
-                                isSearching = true
-                                errorMessage = null
-                                searchResults = emptyList()
-                                try {
-                                    searchResults = YouTubeRepo.search(query, musicOnly)
-                                } catch (e: Exception) {
-                                    errorMessage = "خطأ في البحث: ${e.message}"
-                                } finally {
-                                    isSearching = false
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (tab) {
+                0 -> {
+                    // الرئيسية: أقسام + فيديوهات
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        val categories = listOf(
+                            "all" to "الرئيسية",
+                            "music" to "أغاني",
+                            "gaming" to "ألعاب",
+                            "movies" to "أفلام",
+                            "sports" to "رياضة",
+                            "news" to "أخبار"
+                        )
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)
+                        ) {
+                            items(categories) { (key, label) ->
+                                val selected = homeCategory == key
+                                Button(
+                                    onClick = { homeCategory = key },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (selected) Color.White else Color(0xFF272727),
+                                        contentColor = if (selected) Color.Black else Color.White
+                                    ),
+                                    shape = RoundedCornerShape(20.dp)
+                                ) {
+                                    Text(label, fontSize = 13.sp)
                                 }
                             }
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isSearching && query.isNotBlank()
-                ) {
-                    Text(if (isSearching) "جاري البحث..." else "بحث")
-                }
 
-                if (isSearching) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(20.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-
-                errorMessage?.let { msg ->
-                    Text(
-                        text = msg,
-                        color = Color.Red,
-                        fontSize = 13.sp
-                    )
-                }
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(searchResults, key = { it.url }) { item ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (!loadingStreams) {
+                        if (loadingHome) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = Color(0xFFFF0000))
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(homeItems, key = { it.url }) { item ->
+                                    YouTubeVideoCard(item = item) {
                                         scope.launch {
-                                            loadingStreams = true
-                                            errorMessage = null
                                             selectedVideo = item
+                                            loadingStreams = true
                                             streamData = null
+                                            errorMsg = null
                                             try {
                                                 streamData = YouTubeRepo.streams(item.url)
                                             } catch (e: Exception) {
-                                                errorMessage = "فشل جلب روابط التحميل: ${e.message}"
+                                                errorMsg = "فشل جلب الجودات: ${e.message}"
                                                 selectedVideo = null
                                             } finally {
                                                 loadingStreams = false
                                             }
                                         }
                                     }
-                                },
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surface
-                            )
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = item.title,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "${item.channel} • ${item.durationSec} ثانية",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                )
+                                }
                             }
                         }
                     }
                 }
-            }
-        } else {
-            DownloadsTab(
-                items = downloadedFiles,
-                onPlayItem = { media ->
-                    playingTitle = media.title
-                    playingUri = Uri.fromFile(File(media.filePath))
-                },
-                onShareItem = { media ->
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(
-                            Intent.EXTRA_TEXT,
-                            "الملف: ${media.title}\nالمسار: ${media.filePath}"
+
+                1 -> {
+                    // شاشة البحث
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val filters = listOf(
+                            "video" to "فيديوهات",
+                            "music" to "أغاني",
+                            "music_video" to "كليبات",
+                            "live" to "بث مباشر"
                         )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        ) {
+                            items(filters) { (key, label) ->
+                                val selected = searchFilter == key
+                                OutlinedButton(
+                                    onClick = {
+                                        searchFilter = key
+                                        if (query.isNotBlank()) {
+                                            scope.launch {
+                                                isSearching = true
+                                                errorMsg = null
+                                                try {
+                                                    searchItems = YouTubeRepo.searchWithFilter(query, key)
+                                                } catch (e: Exception) {
+                                                    errorMsg = "خطأ في البحث: ${e.message}"
+                                                } finally {
+                                                    isSearching = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (selected) Color(0xFFFF0000) else Color.Transparent,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    Text(label, fontSize = 12.sp)
+                                }
+                            }
+                        }
+
+                        if (isSearching) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(30.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = Color(0xFFFF0000))
+                            }
+                        }
+
+                        errorMsg?.let {
+                            Text(text = it, color = Color.Red, fontSize = 13.sp)
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(searchItems, key = { it.url }) { item ->
+                                YouTubeVideoCard(item = item) {
+                                    scope.launch {
+                                        selectedVideo = item
+                                        loadingStreams = true
+                                        streamData = null
+                                        errorMsg = null
+                                        try {
+                                            streamData = YouTubeRepo.streams(item.url)
+                                        } catch (e: Exception) {
+                                            errorMsg = "فشل جلب الجودات: ${e.message}"
+                                            selectedVideo = null
+                                        } finally {
+                                            loadingStreams = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    context.startActivity(Intent.createChooser(shareIntent, "مشاركة"))
-                },
-                onDeleteItem = { media ->
-                    runCatching { File(media.filePath).delete() }
-                    scope.launch {
-                        downloadedFiles = loadSavedFiles()
-                    }
+                }
+
+                else -> {
+                    // التحميلات
+                    DownloadsTab(
+                        items = downloadedFiles,
+                        onPlayItem = { media ->
+                            playingTitle = media.title
+                            playingUri = Uri.fromFile(File(media.filePath))
+                        },
+                        onShareItem = { media ->
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "الملف: ${media.title}\nالمسار: ${media.filePath}")
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة"))
+                        },
+                        onDeleteItem = { media ->
+                            runCatching { File(media.filePath).delete() }
+                            scope.launch { downloadedFiles = loadSavedFiles() }
+                        }
+                    )
+                }
+            }
+        }
+
+        // شريط التنقل السفلي
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF181818))
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomNavItem(
+                icon = Icons.Default.Home,
+                label = "الرئيسية",
+                selected = tab == 0,
+                onClick = { tab = 0 }
+            )
+            BottomNavItem(
+                icon = Icons.Default.Search,
+                label = "البحث",
+                selected = tab == 1,
+                onClick = { tab = 1 }
+            )
+            BottomNavItem(
+                icon = Icons.Default.List,
+                label = "التحميلات",
+                selected = tab == 2,
+                onClick = {
+                    tab = 2
+                    scope.launch { downloadedFiles = loadSavedFiles() }
                 }
             )
         }
     }
 
+    // نافذة اختيار الجودة والتشغيل والتحميل
     if (loadingStreams || selectedVideo != null) {
         Dialog(
             onDismissRequest = {
-                if (!loadingStreams) {
+                if (downloadProgress == null && !loadingStreams) {
                     selectedVideo = null
                     streamData = null
+                    downloadStatus = null
                 }
             }
         ) {
             Surface(
-                shape = MaterialTheme.shapes.medium,
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -281,43 +479,48 @@ fun MyoobApp() {
                         .fillMaxWidth()
                         .padding(16.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     val title = streamData?.title ?: selectedVideo?.title ?: "جاري التحميل..."
                     Text(
                         text = title,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
+                        fontSize = 16.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
 
                     if (loadingStreams) {
                         Box(
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator()
+                            CircularProgressIndicator(color = Color(0xFFFF0000))
                         }
                     } else {
                         val data = streamData
                         if (data != null) {
                             if (data.options.isEmpty()) {
-                                Text("لا توجد جودات متاحة لهذا الفيديو.")
+                                Text("لا توجد جودات متاحة لهذا الفيديو.", color = Color.Gray)
                             } else {
                                 data.options.forEach { option ->
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = CardDefaults.cardColors(
                                             containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                        )
+                                        ),
+                                        shape = RoundedCornerShape(12.dp)
                                     ) {
-                                        Column(modifier = Modifier.padding(10.dp)) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
                                             Text(
                                                 text = option.label,
-                                                fontWeight = FontWeight.Medium
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 14.sp
                                             )
-                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Spacer(modifier = Modifier.height(8.dp))
                                             Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Button(
                                                     onClick = {
@@ -327,7 +530,11 @@ fun MyoobApp() {
                                                         streamData = null
                                                     },
                                                     modifier = Modifier.weight(1f),
-                                                    enabled = downloadProgress == null
+                                                    enabled = downloadProgress == null,
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = Color(0xFFFF0000)
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp)
                                                 ) {
                                                     Text("تشغيل")
                                                 }
@@ -358,7 +565,8 @@ fun MyoobApp() {
                                                         }
                                                     },
                                                     modifier = Modifier.weight(1f),
-                                                    enabled = downloadProgress == null
+                                                    enabled = downloadProgress == null,
+                                                    shape = RoundedCornerShape(8.dp)
                                                 ) {
                                                     Text("تحميل")
                                                 }
@@ -373,7 +581,8 @@ fun MyoobApp() {
                     if (downloadProgress != null) {
                         LinearProgressIndicator(
                             progress = { downloadProgress ?: 0f },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Color(0xFFFF0000)
                         )
                     }
 
@@ -381,7 +590,7 @@ fun MyoobApp() {
                         Text(
                             text = status,
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = Color(0xFFFF0000)
                         )
                     }
 
@@ -399,7 +608,7 @@ fun MyoobApp() {
                             },
                             enabled = downloadProgress == null
                         ) {
-                            Text("إغلاق")
+                            Text("إغلاق", color = Color.White)
                         }
                     }
                 }
@@ -417,6 +626,109 @@ fun MyoobApp() {
                 playingTitle = null
                 playingUri = null
             }
+        )
+    }
+}
+
+@Composable
+fun YouTubeVideoCard(
+    item: VideoItem,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+        ) {
+            NetworkThumbnail(
+                url = item.thumbnail,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (item.durationSec > 0) {
+                Text(
+                    text = formatDuration(item.durationSec),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .background(Color(0xCC000000), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFCC0000)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = item.channel.take(1).ifBlank { "M" },
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = item.channel,
+                    color = Color(0xFFAAAAAA),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun BottomNavItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (selected) Color.White else Color(0xFFAAAAAA),
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = label,
+            color = if (selected) Color.White else Color(0xFFAAAAAA),
+            fontSize = 11.sp
         )
     }
 }
