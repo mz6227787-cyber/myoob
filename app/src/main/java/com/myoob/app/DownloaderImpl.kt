@@ -13,9 +13,9 @@ import org.schabi.newpipe.extractor.downloader.Request as NPRequest
 class DownloaderImpl private constructor() : Downloader() {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
     override fun execute(request: NPRequest): Response {
@@ -57,15 +57,21 @@ class DownloaderImpl private constructor() : Downloader() {
         )
     }
 
-    fun openStream(url: String): okhttp3.Response {
-        val request = Request.Builder()
+    fun openStream(url: String, extraHeaders: Map<String, String> = emptyMap()): okhttp3.Response {
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
-            .build()
-        return client.newCall(request).execute()
+        for ((k, v) in extraHeaders) {
+            builder.header(k, v)
+        }
+        return client.newCall(builder.build()).execute()
     }
 
-    fun postJson(url: String, jsonBody: String, extraHeaders: Map<String, String> = emptyMap()): String? {
+    fun postJson(
+        url: String,
+        jsonBody: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Pair<Int, String?> {
         val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType())
         val builder = Request.Builder()
             .url(url)
@@ -77,10 +83,10 @@ class DownloaderImpl private constructor() : Downloader() {
         }
         return try {
             client.newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+                Pair(resp.code, if (resp.isSuccessful) resp.body?.string() else null)
             }
         } catch (e: Exception) {
-            null
+            Pair(-1, null)
         }
     }
 
