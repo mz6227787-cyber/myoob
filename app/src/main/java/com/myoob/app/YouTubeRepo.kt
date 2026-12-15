@@ -3,9 +3,7 @@ package com.myoob.app
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
@@ -641,36 +639,15 @@ object YouTubeRepo {
         }
     }
 
-    suspend fun streams(url: String): StreamData = withContext(Dispatchers.IO) {
+    suspend fun streams(url: String): StreamData {
         val vid = extractVideoId(url)
-        var lastError: Throwable? = null
-
-        // 1) Piped
+        val sources = mutableListOf<RaceSource>()
         if (vid != null) {
-            runCatching { withTimeoutOrNull(10_000L) { runInterruptible { fetchViaPiped(vid) } } }
-                .getOrNull()?.let { if (it.options.any { o -> !o.isAudio }) return@withContext it }
+            sources.add(RaceSource("Piped", 0, 10_000) { fetchViaPiped(vid) })
+            sources.add(RaceSource("InnerTube", 0, 10_000) { fetchViaInnerTube(vid) })
         }
-
-        // 2) InnerTube
-        if (vid != null) {
-            runCatching { withTimeoutOrNull(10_000L) { runInterruptible { fetchViaInnerTube(vid) } } }
-                .getOrNull()?.let { if (it.options.any { o -> !o.isAudio }) return@withContext it }
-        }
-
-        // 3) NewPipe
-        try {
-            val np = withTimeoutOrNull(15_000L) {
-                runInterruptible { fetchViaNewPipe(url) }
-            }
-            if (np != null && np.options.any { !it.isAudio }) return@withContext np
-        } catch (t: Throwable) {
-            lastError = t
-        }
-
-        // 4) yt-dlp
-        val ytdlp = runCatching { fetchViaYtDlp(url) }.getOrNull()
-        if (ytdlp != null && ytdlp.options.any { !it.isAudio }) return@withContext ytdlp
-
-        throw lastError ?: IllegalStateException("تعذر جلب روابط التشغيل")
+        sources.add(RaceSource("NewPipe", 0, 15_000) { fetchViaNewPipe(url) })
+        sources.add(RaceSource("yt-dlp", 6_000, 20_000) { fetchViaYtDlp(url) })
+        return raceStreams(sources)
     }
 }
