@@ -14,6 +14,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.net.URLDecoder
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -131,62 +132,38 @@ object YouTubeRepo {
             .find(url)?.groupValues?.getOrNull(1)
     }
 
-    // 1) Cobalt API (سريع جداً ومباشر)
-    private fun fetchViaCobalt(videoUrl: String): StreamData? {
-        val endpoints = listOf(
-            "https://api.cobalt.tools/api/json",
-            "https://co.wuk.sh/api/json"
-        )
-        val headers = mapOf(
-            "Accept" to "application/json",
-            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
-        )
-
-        val videoBody = JSONObject().apply {
-            put("url", videoUrl)
-            put("vQuality", "720")
-            put("isAudioOnly", false)
-            put("aFormat", "mp4")
-        }.toString()
-
-        for (ep in endpoints) {
-            val (codeV, respV) = DownloaderImpl.instance.postJson(ep, videoBody, headers)
-            if (codeV in 200..299 && !respV.isNullOrBlank()) {
-                val json = runCatching { JSONObject(respV) }.getOrNull()
-                val status = json?.optString("status", "") ?: ""
-                val streamUrl = when (status) {
-                    "stream", "redirect" -> json?.optString("url", "")
-                    "picker" -> json?.optJSONArray("picker")?.optJSONObject(0)?.optString("url", "")
-                    else -> json?.optString("url", "")
-                }
-
-                if (!streamUrl.isNullOrBlank()) {
-                    val options = mutableListOf<StreamOption>()
-                    options.add(
-                        StreamOption(
-                            label = "720p",
-                            url = streamUrl,
-                            audioUrl = null,
-                            isAudio = false,
-                            extension = "mp4",
-                            sortValue = 72000
-                        )
-                    )
-                    return StreamData("", options)
+    private fun parseCipherUrl(fmt: JSONObject): String {
+        val direct = fmt.optString("url", "")
+        if (direct.isNotBlank()) return direct
+        val cipher = fmt.optString("signatureCipher", "")
+        if (cipher.isBlank()) return ""
+        return try {
+            var urlVal = ""
+            var hasS = false
+            for (p in cipher.split("&")) {
+                val idx = p.indexOf('=')
+                if (idx > 0) {
+                    val k = p.substring(0, idx)
+                    val v = p.substring(idx + 1)
+                    if (k == "url") urlVal = URLDecoder.decode(v, "UTF-8")
+                    if (k == "s") hasS = true
                 }
             }
+            if (hasS) "" else urlVal
+        } catch (e: Throwable) {
+            ""
         }
-        return null
     }
 
-    // 2) Piped API
+    // 1) Piped API
     private fun fetchViaPiped(videoId: String): StreamData? {
         val instances = listOf(
             "https://pipedapi.kavin.rocks/streams/$videoId",
             "https://pipedapi.adminforge.de/streams/$videoId",
             "https://api.piped.private.coffee/streams/$videoId",
             "https://pipedapi.reallyaweso.me/streams/$videoId",
-            "https://pipedapi.drgns.space/streams/$videoId"
+            "https://pipedapi.drgns.space/streams/$videoId",
+            "https://pipedapi.leptons.xyz/streams/$videoId"
         )
         for (inst in instances) {
             val resp = runCatching { DownloaderImpl.instance.openStream(inst) }.getOrNull() ?: continue
@@ -289,7 +266,158 @@ object YouTubeRepo {
         return null
     }
 
-    // 3) NewPipeExtractor (داخل PipePipeExtractor) - يدعم SABR
+    // 2) InnerTube
+    private fun fetchViaInnerTube(videoId: String): StreamData? {
+        val clients = listOf(
+            Triple(
+                "ANDROID_VR",
+                "1.60.19",
+                "Mozilla/5.0 (Linux; Android 12; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            ),
+            Triple(
+                "IOS",
+                "19.29.1",
+                "com.google.ios.youtube/19.29.1 (iPhone14,3; U; CPU iOS 15_6 like Mac OS X)"
+            ),
+            Triple(
+                "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                "2.0",
+                "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/6.0 TV Safari/537.36"
+            )
+        )
+
+        for ((clientName, clientVersion, ua) in clients) {
+            val clientObj = JSONObject().apply {
+                put("clientName", clientName)
+                put("clientVersion", clientVersion)
+                put("hl", "ar")
+                put("gl", "EG")
+                if (clientName == "ANDROID_VR") {
+                    put("androidSdkVersion", 32)
+                    put("osName", "Android")
+                    put("osVersion", "12L")
+                    put("deviceMake", "Oculus")
+                    put("deviceModel", "Quest 3")
+                }
+            }
+            val bodyJson = JSONObject().apply {
+                put("context", JSONObject().put("client", clientObj))
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+                put("params", "CgIQBg")
+            }.toString()
+
+            val (code, respText) = DownloaderImpl.instance.postJson(
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                bodyJson,
+                mapOf("User-Agent" to ua)
+            )
+            if (code !in 200..299 || respText.isNullOrBlank()) continue
+
+            val root = runCatching { JSONObject(respText) }.getOrNull() ?: continue
+            val streamingData = root.optJSONObject("streamingData") ?: continue
+            val title = root.optJSONObject("videoDetails")?.optString("title") ?: ""
+
+            val options = mutableListOf<StreamOption>()
+            val muxed = mutableListOf<Pair<Int, StreamOption>>()
+            val videoOnly = mutableListOf<Pair<Int, StreamOption>>()
+            val audio = mutableListOf<Pair<Int, StreamOption>>()
+
+            fun parseFormat(fmt: JSONObject, isAdaptive: Boolean) {
+                val directUrl = parseCipherUrl(fmt)
+                if (directUrl.isBlank()) return
+                val mime = fmt.optString("mimeType", "")
+                val bitrate = fmt.optInt("bitrate", 128)
+                val qualityLabel = fmt.optString("qualityLabel", "")
+                val isAudio = mime.startsWith("audio/")
+                val isVideo = mime.startsWith("video/")
+                val ext = when {
+                    mime.contains("mp4") -> if (isAudio) "m4a" else "mp4"
+                    mime.contains("webm") -> "webm"
+                    else -> if (isAudio) "m4a" else "mp4"
+                }
+
+                if (isAudio) {
+                    audio.add(
+                        bitrate to StreamOption(
+                            label = "صوت فقط • ${bitrate / 1000} kbps",
+                            url = directUrl,
+                            audioUrl = null,
+                            isAudio = true,
+                            extension = ext,
+                            sortValue = bitrate
+                        )
+                    )
+                } else if (isVideo) {
+                    val height = qualityLabel.substringBefore('p').toIntOrNull() ?: 0
+                    if (height <= 0) return
+                    if (!isAdaptive) {
+                        muxed.add(
+                            height to StreamOption(
+                                label = "${height}p • مع الصوت",
+                                url = directUrl,
+                                audioUrl = null,
+                                isAudio = false,
+                                extension = ext,
+                                sortValue = height * 100
+                            )
+                        )
+                    } else {
+                        videoOnly.add(
+                            height to StreamOption(
+                                label = "${height}p",
+                                url = directUrl,
+                                audioUrl = null,
+                                isAudio = false,
+                                extension = ext,
+                                sortValue = height * 100
+                            )
+                        )
+                    }
+                }
+            }
+
+            streamingData.optJSONArray("formats")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    parseFormat(arr.optJSONObject(i) ?: continue, false)
+                }
+            }
+            streamingData.optJSONArray("adaptiveFormats")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    parseFormat(arr.optJSONObject(i) ?: continue, true)
+                }
+            }
+
+            val chosen = if (muxed.isNotEmpty()) muxed else videoOnly
+            chosen.sortByDescending { it.first }
+            val seen = mutableSetOf<Int>()
+            for (pair in chosen) {
+                if (seen.add(pair.first)) options.add(pair.second)
+            }
+
+            if (audio.isNotEmpty()) {
+                audio.sortByDescending { it.first }
+                val seenA = mutableSetOf<Int>()
+                var added = 0
+                for (pair in audio) {
+                    val key = pair.first / 16000
+                    if (seenA.add(key)) {
+                        options.add(pair.second)
+                        added++
+                        if (added >= 3) break
+                    }
+                }
+            }
+
+            if (options.any { !it.isAudio }) {
+                return StreamData(title, options)
+            }
+        }
+        return null
+    }
+
+    // 3) NewPipeExtractor
     private fun fetchViaNewPipe(url: String): StreamData? {
         start()
         val info = StreamInfo.getInfo(ServiceList.YouTube, url)
@@ -376,7 +504,7 @@ object YouTubeRepo {
         return null
     }
 
-    // 4) yt-dlp (بمهلة 20 ثانية كاحتياطي أخير)
+    // 4) yt-dlp مع مهلة 20 ثانية
     private fun fetchViaYtDlp(url: String): StreamData? {
         val executor = Executors.newSingleThreadExecutor()
         return try {
@@ -502,19 +630,21 @@ object YouTubeRepo {
         val vid = extractVideoId(url)
         var lastError: Throwable? = null
 
-        // 1) Cobalt (سريع جداً ومباشر)
-        runCatching { withTimeoutOrNull(10_000L) { runInterruptible { fetchViaCobalt(url) } } }
-            .getOrNull()?.let { if (it.options.isNotEmpty()) return@withContext it }
-
-        // 2) Piped API
+        // 1) Piped
         if (vid != null) {
             runCatching { withTimeoutOrNull(10_000L) { runInterruptible { fetchViaPiped(vid) } } }
-                .getOrNull()?.let { if (it.options.isNotEmpty()) return@withContext it }
+                .getOrNull()?.let { if (it.options.any { o -> !o.isAudio }) return@withContext it }
         }
 
-        // 3) NewPipeExtractor (PipePipeExtractor) - المصدر الأساسي والموثوق
+        // 2) InnerTube
+        if (vid != null) {
+            runCatching { withTimeoutOrNull(10_000L) { runInterruptible { fetchViaInnerTube(vid) } } }
+                .getOrNull()?.let { if (it.options.any { o -> !o.isAudio }) return@withContext it }
+        }
+
+        // 3) NewPipe
         try {
-            val np = withTimeoutOrNull(20_000L) {
+            val np = withTimeoutOrNull(15_000L) {
                 runInterruptible { fetchViaNewPipe(url) }
             }
             if (np != null && np.options.any { !it.isAudio }) return@withContext np
@@ -522,10 +652,10 @@ object YouTubeRepo {
             lastError = t
         }
 
-        // 4) yt-dlp كاحتياطي أخير
+        // 4) yt-dlp
         val ytdlp = runCatching { fetchViaYtDlp(url) }.getOrNull()
         if (ytdlp != null && ytdlp.options.any { !it.isAudio }) return@withContext ytdlp
 
-        throw lastError ?: IllegalStateException("تعذر جلب روابط التشغيل من جميع المصادر")
+        throw lastError ?: IllegalStateException("تعذر جلب روابط التشغيل")
     }
 }
