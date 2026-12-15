@@ -143,7 +143,7 @@ object YouTubeRepo {
             val filter = when (filterKey) {
                 "music" -> YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
                 "music_video" -> YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS
-                "live" -> YoutubeSearchQueryHandlerFactory.STREAMS
+                "live" -> YoutubeSearchQueryHandlerFactory.VIDEOS
                 else -> YoutubeSearchQueryHandlerFactory.VIDEOS
             }
             doSearch(query, filter)
@@ -340,7 +340,6 @@ object YouTubeRepo {
     suspend fun streams(url: String): StreamData = withContext(Dispatchers.IO) {
         start()
 
-        // 1) المحاولة الأساسية عبر NewPipeExtractor v0.25.1
         var primaryError: Throwable? = null
         try {
             val info = StreamInfo.getInfo(ServiceList.YouTube, url)
@@ -429,7 +428,6 @@ object YouTubeRepo {
             primaryError = t
         }
 
-        // 2) محاولة سريعة احتياطية عبر InnerTube
         val vid = extractVideoId(url)
         if (vid != null) {
             val fallback = fetchViaInnerTube(vid)
