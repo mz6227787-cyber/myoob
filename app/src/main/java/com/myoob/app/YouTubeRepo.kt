@@ -23,6 +23,7 @@ data class VideoItem(
 data class StreamOption(
     val label: String,
     val url: String,
+    val audioUrl: String? = null,
     val isAudio: Boolean,
     val extension: String,
     val sortValue: Int
@@ -156,13 +157,130 @@ object YouTubeRepo {
         if (direct.isNotBlank()) return direct
         val cipher = fmt.optString("signatureCipher", "")
         if (cipher.isBlank()) return ""
+
         return try {
-            val decoded = URLDecoder.decode(cipher, "UTF-8")
-            val u = Regex("(?:^|&)url=([^&]+)").find(decoded)?.groupValues?.getOrNull(1) ?: ""
-            if (u.isNotBlank()) URLDecoder.decode(u, "UTF-8") else ""
+            var urlVal = ""
+            var hasS = false
+            for (p in cipher.split("&")) {
+                val idx = p.indexOf('=')
+                if (idx > 0) {
+                    val k = p.substring(0, idx)
+                    val v = p.substring(idx + 1)
+                    if (k == "url") urlVal = URLDecoder.decode(v, "UTF-8")
+                    if (k == "s") hasS = true
+                }
+            }
+            if (hasS) "" else urlVal
         } catch (e: Throwable) {
             ""
         }
+    }
+
+    private fun buildInnerTubeData(root: JSONObject): StreamData? {
+        val streamingData = root.optJSONObject("streamingData") ?: return null
+        val title = root.optJSONObject("videoDetails")?.optString("title") ?: ""
+
+        val bestVideoByRes = mutableMapOf<Int, Pair<Int, StreamOption>>()
+        val audioList = mutableListOf<Pair<Int, String>>() // bitrate -> url
+        var bestAudioUrl: String? = null
+        var bestAudioScore = -1
+
+        fun parseFormat(fmt: JSONObject, isAdaptive: Boolean) {
+            val directUrl = parseCipherUrl(fmt)
+            if (directUrl.isBlank()) return
+
+            val mime = fmt.optString("mimeType", "")
+            val bitrate = fmt.optInt("bitrate", 128)
+            val qualityLabel = fmt.optString("qualityLabel", "")
+            val fps = fmt.optInt("fps", 30)
+            val isAudio = mime.startsWith("audio/")
+            val isVideo = mime.startsWith("video/")
+            val suffix = when {
+                mime.contains("mp4") -> if (isAudio) "m4a" else "mp4"
+                mime.contains("webm") -> "webm"
+                else -> if (isAudio) "m4a" else "mp4"
+            }
+
+            if (isAudio) {
+                audioList.add(bitrate to directUrl)
+                var audioScore = bitrate
+                if (suffix.contains("mp4") || suffix.contains("m4a")) audioScore += 50000
+                if (audioScore > bestAudioScore) {
+                    bestAudioScore = audioScore
+                    bestAudioUrl = directUrl
+                }
+            } else if (isVideo) {
+                val height = qualityLabel.substringBefore('p').toIntOrNull() ?: 0
+                if (height <= 0) return
+
+                var score = bitrate
+                if (!isAdaptive) score += 1000000
+                if (suffix.contains("mp4")) score += 500000
+                if (fps >= 60) score += 200000
+
+                val label = if (fps >= 60) "${height}p60" else "${height}p"
+                val opt = StreamOption(
+                    label = label,
+                    url = directUrl,
+                    audioUrl = if (isAdaptive) bestAudioUrl else null,
+                    isAudio = false,
+                    extension = suffix,
+                    sortValue = height * 100 + fps
+                )
+                val existing = bestVideoByRes[height]
+                if (existing == null || score > existing.first) {
+                    bestVideoByRes[height] = score to opt
+                }
+            }
+        }
+
+        streamingData.optJSONArray("formats")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseFormat(obj, false)
+            }
+        }
+        streamingData.optJSONArray("adaptiveFormats")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseFormat(obj, true)
+            }
+        }
+
+        // بعد ما جبنا bestAudioUrl، نضمن ربطه بأي فيديو VideoOnly
+        val options = mutableListOf<StreamOption>()
+        val videoEntries = bestVideoByRes.values.map { it.second }.sortedByDescending { it.sortValue }
+        for (v in videoEntries) {
+            if (!v.isAudio && v.audioUrl == null && bestAudioUrl != null) {
+                options.add(v.copy(audioUrl = bestAudioUrl))
+            } else {
+                options.add(v)
+            }
+        }
+
+        val seenAudioBitrates = mutableSetOf<Int>()
+        audioList.sortByDescending { it.first }
+        var addedAudio = 0
+        for ((br, url) in audioList) {
+            val key = br / 16000
+            if (seenAudioBitrates.add(key)) {
+                options.add(
+                    StreamOption(
+                        label = "صوت فقط • ${br / 1000} kbps",
+                        url = url,
+                        audioUrl = null,
+                        isAudio = true,
+                        extension = "m4a",
+                        sortValue = br
+                    )
+                )
+                addedAudio++
+                if (addedAudio >= 3) break
+            }
+        }
+
+        if (options.isEmpty()) return null
+        return StreamData(title, options)
     }
 
     private fun fetchViaInnerTube(videoId: String): StreamData? {
@@ -181,11 +299,6 @@ object YouTubeRepo {
                 "ANDROID_TESTSUITE",
                 "1.9",
                 "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
-            ),
-            Triple(
-                "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                "2.0",
-                "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/6.0 TV Safari/537.36"
             )
         )
 
@@ -201,8 +314,14 @@ object YouTubeRepo {
                     put("osVersion", "12L")
                     put("deviceMake", "Oculus")
                     put("deviceModel", "Quest 3")
+                } else if (clientName == "IOS") {
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone14,3")
+                    put("osName", "iPhone")
+                    put("osVersion", "15.6.0.19G71")
                 }
             }
+
             val bodyJson = JSONObject().apply {
                 put("context", JSONObject().put("client", clientObj))
                 put("videoId", videoId)
@@ -210,108 +329,16 @@ object YouTubeRepo {
                 put("racyCheckOk", true)
             }.toString()
 
-            val urlEndpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
             val respText = DownloaderImpl.instance.postJson(
-                urlEndpoint,
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                 bodyJson,
                 mapOf("User-Agent" to ua)
             ) ?: continue
 
             val root = runCatching { JSONObject(respText) }.getOrNull() ?: continue
-            val streamingData = root.optJSONObject("streamingData") ?: continue
-            val title = root.optJSONObject("videoDetails")?.optString("title") ?: ""
-
-            val options = mutableListOf<StreamOption>()
-            val muxed = mutableListOf<Pair<Int, StreamOption>>()
-            val videoOnly = mutableListOf<Pair<Int, StreamOption>>()
-            val audio = mutableListOf<Pair<Int, StreamOption>>()
-
-            fun parseFormat(fmt: JSONObject, isAdaptive: Boolean) {
-                val directUrl = parseCipherUrl(fmt)
-                if (directUrl.isBlank()) return
-                val mime = fmt.optString("mimeType", "")
-                val bitrate = fmt.optInt("bitrate", 128)
-                val qualityLabel = fmt.optString("qualityLabel", "")
-                val isAudio = mime.startsWith("audio/")
-                val isVideo = mime.startsWith("video/")
-                val ext = when {
-                    mime.contains("mp4") -> if (isAudio) "m4a" else "mp4"
-                    mime.contains("webm") -> "webm"
-                    else -> if (isAudio) "m4a" else "mp4"
-                }
-
-                if (isAudio) {
-                    audio.add(
-                        bitrate to StreamOption(
-                            label = "صوت فقط • ${bitrate / 1000} kbps",
-                            url = directUrl,
-                            isAudio = true,
-                            extension = ext,
-                            sortValue = bitrate
-                        )
-                    )
-                } else if (isVideo) {
-                    val height = qualityLabel.substringBefore('p').toIntOrNull() ?: 0
-                    if (!isAdaptive) {
-                        muxed.add(
-                            height to StreamOption(
-                                label = "فيديو ${qualityLabel.ifBlank { "فيديو" }} • مع الصوت",
-                                url = directUrl,
-                                isAudio = false,
-                                extension = ext,
-                                sortValue = height
-                            )
-                        )
-                    } else {
-                        videoOnly.add(
-                            height to StreamOption(
-                                label = "فيديو ${qualityLabel.ifBlank { "فيديو" }} (بدون صوت)",
-                                url = directUrl,
-                                isAudio = false,
-                                extension = ext,
-                                sortValue = height
-                            )
-                        )
-                    }
-                }
-            }
-
-            streamingData.optJSONArray("formats")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    parseFormat(obj, false)
-                }
-            }
-            streamingData.optJSONArray("adaptiveFormats")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    parseFormat(obj, true)
-                }
-            }
-
-            val chosen = if (muxed.isNotEmpty()) muxed else videoOnly
-            chosen.sortByDescending { it.first }
-            val seen = mutableSetOf<Int>()
-            for (pair in chosen) {
-                if (seen.add(pair.first)) options.add(pair.second)
-            }
-
-            if (audio.isNotEmpty()) {
-                audio.sortByDescending { it.first }
-                val seenA = mutableSetOf<Int>()
-                var added = 0
-                for (pair in audio) {
-                    val key = pair.first / 16000
-                    if (seenA.add(key)) {
-                        options.add(pair.second)
-                        added++
-                        if (added >= 4) break
-                    }
-                }
-            }
-
-            if (options.isNotEmpty()) {
-                return StreamData(title, options)
+            val data = buildInnerTubeData(root)
+            if (data != null && data.options.any { !it.isAudio }) {
+                return data
             }
         }
         return null
@@ -320,11 +347,8 @@ object YouTubeRepo {
     private fun fetchViaPiped(videoId: String): StreamData? {
         val instances = listOf(
             "https://pipedapi.kavin.rocks/streams/$videoId",
-            "https://pipedapi.adminforge.de/streams/$videoId",
-            "https://api.piped.private.coffee/streams/$videoId",
-            "https://pipedapi.reallyaweso.me/streams/$videoId"
+            "https://pipedapi.adminforge.de/streams/$videoId"
         )
-
         for (inst in instances) {
             val resp = runCatching { DownloaderImpl.instance.openStream(inst) }.getOrNull() ?: continue
             if (!resp.isSuccessful) {
@@ -339,10 +363,28 @@ object YouTubeRepo {
             val title = root.optString("title", "")
             val options = mutableListOf<StreamOption>()
 
-            val vArr = root.optJSONArray("videoStreams")
-            if (vArr != null) {
-                val muxedList = mutableListOf<Pair<Int, StreamOption>>()
-                val onlyList = mutableListOf<Pair<Int, StreamOption>>()
+            var bestAudioUrl: String? = null
+            var bestAudioScore = -1
+            val audioList = mutableListOf<Pair<Int, String>>()
+
+            root.optJSONArray("audioStreams")?.let { aArr ->
+                for (i in 0 until aArr.length()) {
+                    val obj = aArr.optJSONObject(i) ?: continue
+                    val url = obj.optString("url", "")
+                    if (url.isBlank()) continue
+                    val bitrate = obj.optInt("bitrate", 128000) / 1000
+                    val mime = obj.optString("mimeType", "audio/mp4")
+                    val score = bitrate + if (mime.contains("mp4")) 50 else 0
+                    audioList.add(bitrate to url)
+                    if (score > bestAudioScore) {
+                        bestAudioScore = score
+                        bestAudioUrl = url
+                    }
+                }
+            }
+
+            val bestVideoByHeight = mutableMapOf<Int, Pair<Int, StreamOption>>()
+            root.optJSONArray("videoStreams")?.let { vArr ->
                 for (i in 0 until vArr.length()) {
                     val obj = vArr.optJSONObject(i) ?: continue
                     val url = obj.optString("url", "")
@@ -350,56 +392,60 @@ object YouTubeRepo {
                     val quality = obj.optString("quality", "720p")
                     val mime = obj.optString("mimeType", "video/mp4")
                     val isVideoOnly = obj.optBoolean("videoOnly", false)
+                    val fps = obj.optInt("fps", 30)
+                    val bitrate = obj.optInt("bitrate", 0)
                     val height = quality.substringBefore('p').toIntOrNull() ?: 0
+                    if (height <= 0) continue
                     val ext = if (mime.contains("webm")) "webm" else "mp4"
 
+                    var score = bitrate
+                    if (!isVideoOnly) score += 1000000
+                    if (ext == "mp4") score += 500000
+                    if (fps >= 60) score += 200000
+
+                    val label = if (fps >= 60) "${height}p60" else "${height}p"
                     val opt = StreamOption(
-                        label = if (!isVideoOnly) "فيديو $quality • مع الصوت" else "فيديو $quality (بدون صوت)",
+                        label = label,
                         url = url,
+                        audioUrl = if (isVideoOnly) bestAudioUrl else null,
                         isAudio = false,
                         extension = ext,
-                        sortValue = height
+                        sortValue = height * 100 + fps
                     )
-                    if (!isVideoOnly) muxedList.add(height to opt) else onlyList.add(height to opt)
-                }
-                val chosen = if (muxedList.isNotEmpty()) muxedList else onlyList
-                chosen.sortByDescending { it.first }
-                val seen = mutableSetOf<Int>()
-                for (pair in chosen) {
-                    if (seen.add(pair.first)) options.add(pair.second)
+                    val existing = bestVideoByHeight[height]
+                    if (existing == null || score > existing.first) {
+                        bestVideoByHeight[height] = score to opt
+                    }
                 }
             }
 
-            val aArr = root.optJSONArray("audioStreams")
-            if (aArr != null) {
-                val audioList = mutableListOf<Pair<Int, StreamOption>>()
-                for (i in 0 until aArr.length()) {
-                    val obj = aArr.optJSONObject(i) ?: continue
-                    val url = obj.optString("url", "")
-                    if (url.isBlank()) continue
-                    val bitrate = obj.optInt("bitrate", 128000) / 1000
-                    val mime = obj.optString("mimeType", "audio/mp4")
-                    val ext = if (mime.contains("webm")) "webm" else "m4a"
-                    audioList.add(
-                        bitrate to StreamOption(
-                            label = "صوت فقط • $bitrate kbps",
-                            url = url,
-                            isAudio = true,
-                            extension = ext,
-                            sortValue = bitrate
-                        )
-                    )
-                }
-                audioList.sortByDescending { it.first }
-                var added = 0
-                for (pair in audioList) {
-                    options.add(pair.second)
-                    added++
-                    if (added >= 4) break
+            val videoEntries = bestVideoByHeight.values.map { it.second }.sortedByDescending { it.sortValue }
+            for (v in videoEntries) {
+                if (v.audioUrl == null && bestAudioUrl != null) {
+                    options.add(v.copy(audioUrl = bestAudioUrl))
+                } else {
+                    options.add(v)
                 }
             }
 
-            if (options.isNotEmpty()) {
+            audioList.sortByDescending { it.first }
+            var added = 0
+            for ((br, url) in audioList) {
+                options.add(
+                    StreamOption(
+                        label = "صوت فقط • $br kbps",
+                        url = url,
+                        audioUrl = null,
+                        isAudio = true,
+                        extension = "m4a",
+                        sortValue = br
+                    )
+                )
+                added++
+                if (added >= 3) break
+            }
+
+            if (options.any { !it.isAudio }) {
                 return StreamData(title, options)
             }
         }
@@ -410,92 +456,111 @@ object YouTubeRepo {
         start()
         val vid = extractVideoId(url)
 
+        // 1) NewPipeExtractor مع Rhino (يجيب كل الجودات من 144p لـ 2160p ويفك التشفير)
+        var npError: Throwable? = null
+        try {
+            val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+            val title = info.name ?: ""
+
+            var bestAudioUrl: String? = null
+            var bestAudioScore = -1
+            val audioOptions = mutableListOf<Pair<Int, StreamOption>>()
+
+            for (a in info.audioStreams) {
+                if (!a.isUrl) continue
+                val content = a.content ?: continue
+                if (content.isBlank()) continue
+                val bitrate = a.averageBitrate
+                val suffix = a.format?.suffix ?: "m4a"
+                val score = bitrate + if (suffix.contains("mp4") || suffix.contains("m4a")) 50000 else 0
+                if (score > bestAudioScore) {
+                    bestAudioScore = score
+                    bestAudioUrl = content
+                }
+                audioOptions.add(
+                    bitrate to StreamOption(
+                        label = "صوت فقط • $bitrate kbps",
+                        url = content,
+                        audioUrl = null,
+                        isAudio = true,
+                        extension = suffix,
+                        sortValue = bitrate
+                    )
+                )
+            }
+
+            val bestVideoByHeight = mutableMapOf<Int, Pair<Int, StreamOption>>()
+
+            for (s in info.videoStreams) {
+                if (!s.isUrl) continue
+                val content = s.content ?: continue
+                if (content.isBlank()) continue
+                val resStr = s.resolution ?: continue
+                val height = resStr.substringBefore('p').toIntOrNull() ?: 0
+                if (height <= 0) continue
+
+                val fps = try { s.fps } catch (e: Throwable) { 30 }
+                val bitrate = try { s.bitrate } catch (e: Throwable) { 0 }
+                val suffix = s.format?.suffix ?: "mp4"
+                val isVideoOnly = s.isVideoOnly
+
+                var score = bitrate
+                if (!isVideoOnly) score += 1000000
+                if (suffix.contains("mp4")) score += 500000
+                if (fps >= 60) score += 200000
+
+                val label = if (fps >= 60) "${height}p60" else "${height}p"
+                val opt = StreamOption(
+                    label = label,
+                    url = content,
+                    audioUrl = if (isVideoOnly) bestAudioUrl else null,
+                    isAudio = false,
+                    extension = suffix,
+                    sortValue = height * 100 + fps
+                )
+                val existing = bestVideoByHeight[height]
+                if (existing == null || score > existing.first) {
+                    bestVideoByHeight[height] = score to opt
+                }
+            }
+
+            val options = mutableListOf<StreamOption>()
+            val videoEntries = bestVideoByHeight.values.map { it.second }.sortedByDescending { it.sortValue }
+            for (v in videoEntries) {
+                if (v.audioUrl == null && bestAudioUrl != null) {
+                    options.add(v.copy(audioUrl = bestAudioUrl))
+                } else {
+                    options.add(v)
+                }
+            }
+
+            audioOptions.sortByDescending { it.first }
+            var count = 0
+            for (pair in audioOptions) {
+                if (count >= 3) break
+                options.add(pair.second)
+                count++
+            }
+
+            if (options.any { !it.isAudio }) {
+                return@withContext StreamData(title, options)
+            }
+        } catch (t: Throwable) {
+            npError = t
+        }
+
+        // 2) InnerTube احتياطي
         if (vid != null) {
             val fast = fetchViaInnerTube(vid)
-            if (fast != null && fast.options.isNotEmpty()) {
-                return@withContext fast
-            }
+            if (fast != null) return@withContext fast
         }
 
+        // 3) Piped احتياطي
         if (vid != null) {
             val piped = fetchViaPiped(vid)
-            if (piped != null && piped.options.isNotEmpty()) {
-                return@withContext piped
-            }
+            if (piped != null) return@withContext piped
         }
 
-        val info = StreamInfo.getInfo(ServiceList.YouTube, url)
-        val options = mutableListOf<StreamOption>()
-        val muxedOptions = mutableListOf<Pair<Int, StreamOption>>()
-        val videoOnlyOptions = mutableListOf<Pair<Int, StreamOption>>()
-
-        for (s in info.videoStreams) {
-            if (!s.isUrl) continue
-            val content = s.content
-            if (content.isNullOrBlank()) continue
-            val resStr = s.resolution ?: ""
-            val res = resStr.substringBefore('p').toIntOrNull() ?: 0
-            val suffix = s.format?.suffix ?: "mp4"
-
-            if (!s.isVideoOnly) {
-                muxedOptions.add(
-                    res to StreamOption(
-                        label = "فيديو $resStr • مع الصوت",
-                        url = content,
-                        isAudio = false,
-                        extension = suffix,
-                        sortValue = res
-                    )
-                )
-            } else {
-                videoOnlyOptions.add(
-                    res to StreamOption(
-                        label = "فيديو $resStr (بدون صوت)",
-                        url = content,
-                        isAudio = false,
-                        extension = suffix,
-                        sortValue = res
-                    )
-                )
-            }
-        }
-
-        val chosenVideos = if (muxedOptions.isNotEmpty()) muxedOptions else videoOnlyOptions
-        chosenVideos.sortByDescending { it.first }
-        val seen = mutableSetOf<Int>()
-        for (pair in chosenVideos) {
-            if (seen.add(pair.first)) options.add(pair.second)
-        }
-
-        val audioOptions = mutableListOf<Pair<Int, StreamOption>>()
-        for (a in info.audioStreams) {
-            if (!a.isUrl) continue
-            val content = a.content
-            if (content.isNullOrBlank()) continue
-            val bitrate = a.averageBitrate
-            val suffix = a.format?.suffix ?: "m4a"
-            audioOptions.add(
-                bitrate to StreamOption(
-                    label = "صوت فقط • $bitrate kbps",
-                    url = content,
-                    isAudio = true,
-                    extension = suffix,
-                    sortValue = bitrate
-                )
-            )
-        }
-
-        audioOptions.sortByDescending { it.first }
-        var count = 0
-        for (pair in audioOptions) {
-            if (count >= 5) break
-            options.add(pair.second)
-            count++
-        }
-
-        if (options.isEmpty()) {
-            throw IllegalStateException("تعذر جلب روابط التشغيل من كل المصادر")
-        }
-        StreamData(info.name ?: "", options)
+        throw npError ?: IllegalStateException("تعذر جلب روابط التشغيل")
     }
 }
