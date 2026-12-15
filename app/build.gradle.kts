@@ -49,7 +49,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
 
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.3")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     implementation("org.mozilla:rhino:1.7.14")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
 }
