@@ -63,11 +63,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
 
-    // المكتبة الأساسية الجديدة: PipePipeExtractor لدعم SABR
-    implementation("com.github.InfinityLoop1308:PipePipeExtractor:v5.5.0")
+    // مكتبة NewPipeExtractor المعتمدة على JitPack
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
     implementation("org.mozilla:rhino:1.7.14")
 
-    // yt-dlp كاحتياطي أخير (بمهلة زمنية)
+    // yt-dlp كاحتياطي
     val youtubedlAndroid = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
