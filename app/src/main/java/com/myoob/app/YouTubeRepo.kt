@@ -132,6 +132,21 @@ object YouTubeRepo {
             .find(url)?.groupValues?.getOrNull(1)
     }
 
+    // دالة لتحويل JSONObject إلى Map<String, Any> لتجنب مشاكل optJSONObject
+    private fun jsonToMap(json: JSONObject?): Map<String, Any> {
+        if (json == null) return emptyMap()
+        val map = mutableMapOf<String, Any>()
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = json.opt(key)
+            if (value != null && value != JSONObject.NULL) {
+                map[key] = value
+            }
+        }
+        return map
+    }
+
     private fun parseCipherUrl(fmt: JSONObject): String {
         val direct = fmt.optString("url", "")
         if (direct.isNotBlank()) return direct
@@ -171,7 +186,7 @@ object YouTubeRepo {
                 resp.close()
                 continue
             }
-            val bodyStr: String? = runCatching { resp.body?.string() }.getOrNull()
+            val bodyStr = runCatching { resp.body?.string() }.getOrNull()
             resp.close()
             if (bodyStr.isNullOrBlank()) continue
 
