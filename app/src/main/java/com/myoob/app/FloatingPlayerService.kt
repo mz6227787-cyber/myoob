@@ -17,6 +17,7 @@ import android.widget.TextView
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 
@@ -31,15 +32,16 @@ class FloatingPlayerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val url = intent?.getStringExtra(EXTRA_URL) ?: return START_NOT_STICKY
+        val audioUrl = intent?.getStringExtra(EXTRA_AUDIO_URL)
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Myoob"
 
         removeFloatingView()
-        showFloatingWindow(url, title)
+        showFloatingWindow(url, audioUrl, title)
 
         return START_STICKY
     }
 
-    private fun showFloatingWindow(url: String, title: String) {
+    private fun showFloatingWindow(url: String, audioUrl: String?, title: String) {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
         val widthPx = (260 * density).toInt()
@@ -102,11 +104,17 @@ class FloatingPlayerService : Service() {
             .setUserAgent(ua)
             .setAllowCrossProtocolRedirects(true)
 
-        val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+        val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
             .createMediaSource(MediaItem.fromUri(url))
 
         player = ExoPlayer.Builder(this).build().apply {
-            setMediaSource(mediaSource)
+            if (!audioUrl.isNullOrBlank()) {
+                val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(audioUrl))
+                setMediaSource(MergingMediaSource(videoSource, audioSource))
+            } else {
+                setMediaSource(videoSource)
+            }
             prepare()
             playWhenReady = true
         }
@@ -125,7 +133,6 @@ class FloatingPlayerService : Service() {
         }
         layoutParams = params
 
-        // سحب النافذة وتحركيها
         topBar.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
@@ -176,6 +183,7 @@ class FloatingPlayerService : Service() {
 
     companion object {
         const val EXTRA_URL = "extra_url"
+        const val EXTRA_AUDIO_URL = "extra_audio_url"
         const val EXTRA_TITLE = "extra_title"
     }
 }
