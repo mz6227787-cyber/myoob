@@ -29,16 +29,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,6 +54,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,11 +78,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -194,6 +201,7 @@ fun MyoobYouTubeApp() {
 
     var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
     var streamData by remember { mutableStateOf<StreamData?>(null) }
+    var selectedOption by remember { mutableStateOf<StreamOption?>(null) }
     var loadingStreams by remember { mutableStateOf(false) }
 
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
@@ -202,13 +210,24 @@ fun MyoobYouTubeApp() {
     var downloadedFiles by remember { mutableStateOf<List<DownloadedMedia>>(emptyList()) }
     var playingTitle by remember { mutableStateOf<String?>(null) }
     var playingUri by remember { mutableStateOf<Uri?>(null) }
+    var playingAudioUri by remember { mutableStateOf<Uri?>(null) }
+    var playingOption by remember { mutableStateOf<StreamOption?>(null) }
+    var playingOptions by remember { mutableStateOf<List<StreamOption>>(emptyList()) }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var showMiniPlayer by remember { mutableStateOf(false) }
     var activeTrackTitle by remember { mutableStateOf("") }
+    var activeTrackChannel by remember { mutableStateOf("") }
+    var activeTrackArtwork by remember { mutableStateOf<String?>(null) }
     var activeTrackQuality by remember { mutableStateOf("") }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackProgress by remember { mutableStateOf(0f) }
+    var currentPosMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableStateOf(0L) }
+
+    var musicPlaylist by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var currentTrackIndex by remember { mutableStateOf(-1) }
+    var showNowPlaying by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -226,8 +245,10 @@ fun MyoobYouTubeApp() {
             val c = controller
             if (c != null) {
                 isPlaying = c.isPlaying
-                val dur = c.duration
-                val pos = c.currentPosition
+                val dur = c.duration.coerceAtLeast(0L)
+                val pos = c.currentPosition.coerceAtLeast(0L)
+                durationMs = dur
+                currentPosMs = pos
                 if (dur > 0) {
                     playbackProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 }
@@ -237,7 +258,7 @@ fun MyoobYouTubeApp() {
     }
 
     LaunchedEffect(Unit) {
-        downloadedFiles = loadSavedFiles()
+        downloadedFiles = loadSavedFiles(context)
     }
 
     LaunchedEffect(homeCategory) {
@@ -264,7 +285,7 @@ fun MyoobYouTubeApp() {
         }
     }
 
-    fun startFloating(url: String, title: String) {
+    fun startFloating(url: String, audioUrl: String?, title: String) {
         if (!Settings.canDrawOverlays(context)) {
             errorMsg = "يرجى السماح للتطبيق بالظهور فوق التطبيقات الأخرى ثم اضغط مرة أخرى"
             val intent = Intent(
@@ -275,15 +296,23 @@ fun MyoobYouTubeApp() {
         } else {
             val intent = Intent(context, FloatingPlayerService::class.java).apply {
                 putExtra(FloatingPlayerService.EXTRA_URL, url)
+                putExtra(FloatingPlayerService.EXTRA_AUDIO_URL, audioUrl)
                 putExtra(FloatingPlayerService.EXTRA_TITLE, title)
             }
             context.startService(intent)
             selectedVideo = null
             streamData = null
+            selectedOption = null
         }
     }
 
-    fun playAudioInBackground(item: VideoItem, preferredUrl: String? = null, preferredLabel: String? = null) {
+    fun playAudioInBackground(
+        item: VideoItem,
+        preferredUrl: String? = null,
+        preferredLabel: String? = null,
+        playlist: List<VideoItem>? = null,
+        index: Int = -1
+    ) {
         scope.launch {
             try {
                 val urlToPlay: String
@@ -305,6 +334,11 @@ fun MyoobYouTubeApp() {
                     titleToShow = data.title.ifBlank { item.title }
                 }
 
+                if (playlist != null) {
+                    musicPlaylist = playlist
+                    currentTrackIndex = index
+                }
+
                 val c = controller
                 if (c != null) {
                     val mediaItem = MediaItem.Builder()
@@ -321,17 +355,30 @@ fun MyoobYouTubeApp() {
                     c.prepare()
                     c.play()
                     activeTrackTitle = titleToShow
+                    activeTrackChannel = item.channel.ifBlank { "Myoob Music" }
+                    activeTrackArtwork = item.thumbnail
                     activeTrackQuality = labelToShow
                     showMiniPlayer = true
                     selectedVideo = null
                     streamData = null
+                    selectedOption = null
                 } else {
                     playingTitle = titleToShow
                     playingUri = Uri.parse(urlToPlay)
+                    playingAudioUri = null
+                    playingOption = null
+                    playingOptions = emptyList()
                 }
             } catch (e: Exception) {
                 errorMsg = "خطأ في التشغيل: ${e.message}"
             }
+        }
+    }
+
+    fun playTrackAt(idx: Int) {
+        if (idx in musicPlaylist.indices) {
+            val item = musicPlaylist[idx]
+            playAudioInBackground(item, playlist = musicPlaylist, index = idx)
         }
     }
 
@@ -470,11 +517,15 @@ fun MyoobYouTubeApp() {
                                         onClick = {
                                             scope.launch {
                                                 selectedVideo = item
+                                                selectedOption = null
                                                 loadingStreams = true
                                                 streamData = null
                                                 errorMsg = null
                                                 try {
-                                                    streamData = YouTubeRepo.streams(item.url)
+                                                    val data = YouTubeRepo.streams(item.url)
+                                                    streamData = data
+                                                    selectedOption = data.options.firstOrNull { !it.isAudio }
+                                                        ?: data.options.firstOrNull()
                                                 } catch (e: Exception) {
                                                     errorMsg = "فشل جلب الجودات: ${e.message}"
                                                     selectedVideo = null
@@ -533,18 +584,28 @@ fun MyoobYouTubeApp() {
                                 contentPadding = PaddingValues(bottom = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                items(musicItems, key = { it.url }) { item ->
+                                itemsIndexed(musicItems, key = { _, it -> it.url }) { idx, item ->
                                     MusicSongRow(
                                         item = item,
-                                        onPlay = { playAudioInBackground(item) },
+                                        onPlay = {
+                                            playAudioInBackground(
+                                                item = item,
+                                                playlist = musicItems,
+                                                index = idx
+                                            )
+                                        },
                                         onDownloadClick = {
                                             scope.launch {
                                                 selectedVideo = item
+                                                selectedOption = null
                                                 loadingStreams = true
                                                 streamData = null
                                                 errorMsg = null
                                                 try {
-                                                    streamData = YouTubeRepo.streams(item.url)
+                                                    val data = YouTubeRepo.streams(item.url)
+                                                    streamData = data
+                                                    selectedOption = data.options.firstOrNull { !it.isAudio }
+                                                        ?: data.options.firstOrNull()
                                                 } catch (e: Exception) {
                                                     errorMsg = "فشل جلب الجودات: ${e.message}"
                                                     selectedVideo = null
@@ -624,11 +685,15 @@ fun MyoobYouTubeApp() {
                                     onClick = {
                                         scope.launch {
                                             selectedVideo = item
+                                            selectedOption = null
                                             loadingStreams = true
                                             streamData = null
                                             errorMsg = null
                                             try {
-                                                streamData = YouTubeRepo.streams(item.url)
+                                                val data = YouTubeRepo.streams(item.url)
+                                                streamData = data
+                                                selectedOption = data.options.firstOrNull { !it.isAudio }
+                                                    ?: data.options.firstOrNull()
                                             } catch (e: Exception) {
                                                 errorMsg = "فشل جلب الجودات: ${e.message}"
                                                 selectedVideo = null
@@ -649,6 +714,9 @@ fun MyoobYouTubeApp() {
                         onPlayItem = { media ->
                             playingTitle = media.title
                             playingUri = Uri.fromFile(File(media.filePath))
+                            playingAudioUri = null
+                            playingOption = null
+                            playingOptions = emptyList()
                         },
                         onShareItem = { media ->
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -659,7 +727,7 @@ fun MyoobYouTubeApp() {
                         },
                         onDeleteItem = { media ->
                             runCatching { File(media.filePath).delete() }
-                            scope.launch { downloadedFiles = loadSavedFiles() }
+                            scope.launch { downloadedFiles = loadSavedFiles(context) }
                         }
                     )
                 }
@@ -685,9 +753,11 @@ fun MyoobYouTubeApp() {
                         c.seekTo((dur * frac).toLong())
                     }
                 },
+                onExpand = { showNowPlaying = true },
                 onClose = {
                     controller?.stop()
                     showMiniPlayer = false
+                    showNowPlaying = false
                     activeTrackTitle = ""
                 }
             )
@@ -725,7 +795,7 @@ fun MyoobYouTubeApp() {
                 selected = tab == 3,
                 onClick = {
                     tab = 3
-                    scope.launch { downloadedFiles = loadSavedFiles() }
+                    scope.launch { downloadedFiles = loadSavedFiles(context) }
                 }
             )
         }
@@ -737,6 +807,7 @@ fun MyoobYouTubeApp() {
                 if (downloadProgress == null && !loadingStreams) {
                     selectedVideo = null
                     streamData = null
+                    selectedOption = null
                     downloadStatus = null
                 }
             }
@@ -771,106 +842,152 @@ fun MyoobYouTubeApp() {
                         }
                     } else {
                         val data = streamData
-                        if (data != null) {
-                            if (data.options.isEmpty()) {
-                                Text("لا توجد جودات متاحة لهذا الفيديو.", color = Color.Gray)
-                            } else {
-                                data.options.forEach { option ->
-                                    Card(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                        ),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Text(
-                                                text = option.label,
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 14.sp
-                                            )
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Button(
-                                                    onClick = {
-                                                        if (option.isAudio) {
-                                                            val v = selectedVideo
-                                                            if (v != null) {
-                                                                playAudioInBackground(
-                                                                    item = v,
-                                                                    preferredUrl = option.url,
-                                                                    preferredLabel = option.label
-                                                                )
-                                                            }
-                                                        } else {
-                                                            playingTitle = data.title
-                                                            playingUri = Uri.parse(option.url)
-                                                            selectedVideo = null
-                                                            streamData = null
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f),
-                                                    enabled = downloadProgress == null,
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = Color(0xFFFF0000)
-                                                    ),
-                                                    shape = RoundedCornerShape(8.dp)
-                                                ) {
-                                                    Text(if (option.isAudio) "تشغيل بالخلفية" else "تشغيل")
-                                                }
+                        val chosen = selectedOption
+                        if (data != null && chosen != null) {
+                            val videoOpts = data.options.filter { !it.isAudio }
+                            val audioOpts = data.options.filter { it.isAudio }
 
-                                                Button(
-                                                    onClick = {
-                                                        startFloating(option.url, data.title)
-                                                    },
-                                                    modifier = Modifier.weight(1f),
-                                                    enabled = downloadProgress == null,
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = Color(0xFF2B6CB0)
-                                                    ),
-                                                    shape = RoundedCornerShape(8.dp)
-                                                ) {
-                                                    Text("نافذة عائمة")
-                                                }
-                                            }
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            OutlinedButton(
-                                                onClick = {
-                                                    if (downloadProgress == null) {
-                                                        scope.launch {
-                                                            downloadProgress = 0f
-                                                            downloadStatus = "جاري التحميل..."
-                                                            val result = performDownload(
-                                                                url = option.url,
-                                                                customTitle = data.title,
-                                                                audioOnly = option.isAudio,
-                                                                qualityLabel = option.label
-                                                            ) { progress ->
-                                                                downloadProgress = progress
-                                                            }
-                                                            if (result.isSuccess) {
-                                                                val saved = result.getOrNull()
-                                                                downloadStatus = "تم الحفظ: ${saved?.title ?: ""}"
-                                                                downloadedFiles = loadSavedFiles()
-                                                            } else {
-                                                                downloadStatus = "فشل التحميل: ${result.exceptionOrNull()?.message}"
-                                                            }
-                                                            downloadProgress = null
-                                                        }
-                                                    }
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                enabled = downloadProgress == null,
-                                                shape = RoundedCornerShape(8.dp)
-                                            ) {
-                                                Text("تحميل")
-                                            }
+                            Text(
+                                text = "جودة الفيديو الحالي • ${chosen.label}",
+                                color = Color(0xFFAAAAAA),
+                                fontSize = 13.sp
+                            )
+
+                            // قائمة الجودات مثل الصورة (2160p .. 144p)
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                                    videoOpts.forEach { opt ->
+                                        val isSel = opt.label == chosen.label
+                                        Text(
+                                            text = opt.label,
+                                            color = if (isSel) Color(0xFFFF0000) else Color.White,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 16.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { selectedOption = opt }
+                                                .padding(vertical = 10.dp, horizontal = 16.dp)
+                                        )
+                                    }
+                                    if (audioOpts.isNotEmpty()) {
+                                        Text(
+                                            text = "الصوت فقط",
+                                            color = Color(0xFFAAAAAA),
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                        )
+                                        audioOpts.forEach { opt ->
+                                            val isSel = opt.label == chosen.label
+                                            Text(
+                                                text = opt.label,
+                                                color = if (isSel) Color(0xFFFF0000) else Color(0xFFCCCCCC),
+                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                                fontSize = 14.sp,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { selectedOption = opt }
+                                                    .padding(vertical = 8.dp, horizontal = 16.dp)
+                                            )
                                         }
                                     }
                                 }
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (chosen.isAudio) {
+                                            val v = selectedVideo
+                                            if (v != null) {
+                                                playAudioInBackground(
+                                                    item = v,
+                                                    preferredUrl = chosen.url,
+                                                    preferredLabel = chosen.label,
+                                                    playlist = musicItems,
+                                                    index = musicItems.indexOfFirst { it.url == v.url }
+                                                )
+                                            }
+                                        } else {
+                                            playingTitle = data.title
+                                            playingUri = Uri.parse(chosen.url)
+                                            playingAudioUri = chosen.audioUrl?.let { Uri.parse(it) }
+                                            playingOption = chosen
+                                            playingOptions = data.options
+                                            selectedVideo = null
+                                            streamData = null
+                                            selectedOption = null
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = downloadProgress == null,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFFFF0000)
+                                    ),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(if (chosen.isAudio) "تشغيل بالخلفية" else "تشغيل")
+                                }
+
+                                Button(
+                                    onClick = {
+                                        startFloating(chosen.url, chosen.audioUrl, data.title)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    enabled = downloadProgress == null,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF2B6CB0)
+                                    ),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("نافذة عائمة")
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    if (downloadProgress == null) {
+                                        scope.launch {
+                                            downloadProgress = 0f
+                                            downloadStatus = "جاري التحميل..."
+                                            try {
+                                                val result = performDownload(
+                                                    context = context,
+                                                    url = chosen.url,
+                                                    customTitle = data.title,
+                                                    audioOnly = chosen.isAudio,
+                                                    qualityLabel = chosen.label
+                                                ) { progress ->
+                                                    downloadProgress = progress
+                                                }
+                                                if (result.isSuccess) {
+                                                    val saved = result.getOrNull()
+                                                    downloadStatus = "تم الحفظ: ${saved?.title ?: ""}"
+                                                    downloadedFiles = loadSavedFiles(context)
+                                                } else {
+                                                    downloadStatus = "فشل التحميل: ${result.exceptionOrNull()?.message}"
+                                                }
+                                            } finally {
+                                                downloadProgress = null
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = downloadProgress == null,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("تحميل ${chosen.label}")
                             }
                         }
                     }
@@ -900,6 +1017,7 @@ fun MyoobYouTubeApp() {
                                 if (downloadProgress == null) {
                                     selectedVideo = null
                                     streamData = null
+                                    selectedOption = null
                                     downloadStatus = null
                                 }
                             },
@@ -919,11 +1037,211 @@ fun MyoobYouTubeApp() {
         FullVideoPlayerDialog(
             title = pTitle,
             mediaUri = pUri,
+            audioUri = playingAudioUri,
+            options = playingOptions,
+            currentOption = playingOption,
+            onSelectOption = { newOpt ->
+                playingOption = newOpt
+                playingUri = Uri.parse(newOpt.url)
+                playingAudioUri = newOpt.audioUrl?.let { Uri.parse(it) }
+            },
             onDismiss = {
                 playingTitle = null
                 playingUri = null
+                playingAudioUri = null
+                playingOption = null
+                playingOptions = emptyList()
             }
         )
+    }
+
+    if (showNowPlaying && activeTrackTitle.isNotBlank()) {
+        NowPlayingDialog(
+            title = activeTrackTitle,
+            channel = activeTrackChannel,
+            artworkUrl = activeTrackArtwork,
+            isPlaying = isPlaying,
+            progress = playbackProgress,
+            posMs = currentPosMs,
+            durMs = durationMs,
+            onTogglePlay = {
+                val c = controller
+                if (c != null) {
+                    if (c.isPlaying) c.pause() else c.play()
+                }
+            },
+            onSeek = { frac ->
+                val c = controller
+                val dur = c?.duration ?: 0L
+                if (c != null && dur > 0) {
+                    c.seekTo((dur * frac).toLong())
+                }
+            },
+            onPrev = {
+                if (currentTrackIndex > 0) playTrackAt(currentTrackIndex - 1)
+            },
+            onNext = {
+                if (currentTrackIndex >= 0 && currentTrackIndex < musicPlaylist.lastIndex) {
+                    playTrackAt(currentTrackIndex + 1)
+                }
+            },
+            onDismiss = { showNowPlaying = false }
+        )
+    }
+}
+
+@Composable
+fun NowPlayingDialog(
+    title: String,
+    channel: String,
+    artworkUrl: String?,
+    isPlaying: Boolean,
+    progress: Float,
+    posMs: Long,
+    durMs: Long,
+    onTogglePlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = Color(0xFF121212),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "تصغير",
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "Myoob Music",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.size(48.dp))
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                NetworkThumbnail(
+                    url = artworkUrl,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = channel,
+                    color = Color(0xFFAAAAAA),
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Slider(
+                    value = progress.coerceIn(0f, 1f),
+                    onValueChange = onSeek,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatDuration(posMs / 1000),
+                        color = Color(0xFFAAAAAA),
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = formatDuration(durMs / 1000),
+                        color = Color(0xFFAAAAAA),
+                        fontSize = 12.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onPrev) {
+                        Icon(
+                            imageVector = Icons.Default.SkipPrevious,
+                            contentDescription = "السابق",
+                            tint = Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFFF0000),
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clickable { onTogglePlay() }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "تشغيل / إيقاف",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = onNext) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "التالي",
+                            tint = Color.White,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
     }
 }
 
