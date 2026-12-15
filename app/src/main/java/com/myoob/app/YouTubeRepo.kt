@@ -171,7 +171,7 @@ object YouTubeRepo {
                 resp.close()
                 continue
             }
-            val bodyStr = runCatching { resp.body?.string() }.getOrNull()
+            val bodyStr: String? = runCatching { resp.body?.string() }.getOrNull()
             resp.close()
             if (bodyStr.isNullOrBlank()) continue
 
