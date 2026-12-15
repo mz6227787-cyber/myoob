@@ -1,9 +1,12 @@
 package com.myoob.app
 
+import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +36,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,8 +52,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
@@ -159,12 +167,15 @@ fun MusicMiniPlayerBar(
     progress: Float,
     onTogglePlay: () -> Unit,
     onSeek: (Float) -> Unit,
+    onExpand: () -> Unit,
     onClose: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 6.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onExpand() }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             LinearProgressIndicator(
@@ -196,7 +207,7 @@ fun MusicMiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Myoob Music • $qualityLabel",
+                        text = "Myoob Music • اضغط لفتح الغلاف",
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                         fontSize = 11.sp
                     )
@@ -224,19 +235,33 @@ fun MusicMiniPlayerBar(
 fun FullVideoPlayerDialog(
     title: String,
     mediaUri: Uri,
+    audioUri: Uri? = null,
+    options: List<StreamOption> = emptyList(),
+    currentOption: StreamOption? = null,
+    onSelectOption: ((StreamOption) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val player = remember(mediaUri) {
+    var showQualityMenu by remember { mutableStateOf(false) }
+
+    val player = remember(mediaUri, audioUri) {
         val ua = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+        val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(ua)
             .setAllowCrossProtocolRedirects(true)
-        val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+
+        val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
             .createMediaSource(MediaItem.fromUri(mediaUri))
 
         ExoPlayer.Builder(context).build().apply {
-            setMediaSource(mediaSource)
+            if (audioUri != null) {
+                val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(audioUri))
+                setMediaSource(MergingMediaSource(videoSource, audioSource))
+            } else {
+                setMediaSource(videoSource)
+            }
             prepare()
             playWhenReady = true
         }
@@ -251,43 +276,129 @@ fun FullVideoPlayerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(color = Color.Black, modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "إغلاق",
-                            tint = Color.White
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (options.isNotEmpty()) {
+                            Text(
+                                text = currentOption?.label ?: "الجودة",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp)
+                                    .background(Color(0xFF272727), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                                    .clickable { showQualityMenu = !showQualityMenu }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "إغلاق",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                this.player = player
+                                useController = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                if (showQualityMenu) {
+                    val videoOpts = options.filter { !it.isAudio }
+                    val audioOpts = options.filter { it.isAudio }
+                    Surface(
+                        color = Color(0xEE181818),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "جودة الفيديو الحالي • ${currentOption?.label ?: ""}",
+                                color = Color(0xFFAAAAAA),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().height(380.dp)
+                            ) {
+                                items(videoOpts) { opt ->
+                                    val selected = opt.label == currentOption?.label
+                                    Text(
+                                        text = opt.label,
+                                        color = if (selected) Color.White else Color(0xFFCCCCCC),
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 16.sp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                onSelectOption?.invoke(opt)
+                                                showQualityMenu = false
+                                            }
+                                            .padding(vertical = 12.dp, horizontal = 24.dp)
+                                    )
+                                }
+                                if (audioOpts.isNotEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "الصوت فقط",
+                                            color = Color(0xFFAAAAAA),
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                    items(audioOpts) { opt ->
+                                        val selected = opt.label == currentOption?.label
+                                        Text(
+                                            text = opt.label,
+                                            color = if (selected) Color.White else Color(0xFFCCCCCC),
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 15.sp,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    onSelectOption?.invoke(opt)
+                                                    showQualityMenu = false
+                                                }
+                                                .padding(vertical = 10.dp, horizontal = 24.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            this.player = player
-                            useController = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
             }
         }
     }
 }
 
 suspend fun performDownload(
+    context: Context,
     url: String,
     customTitle: String,
     audioOnly: Boolean,
@@ -300,16 +411,17 @@ suspend fun performDownload(
         val body = response.body ?: error("جسم فارغ")
         val totalBytes = body.contentLength()
 
-        val baseDir = Environment.getExternalStoragePublicDirectory(
+        val baseDir = context.getExternalFilesDir(
             if (audioOnly) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
-        )
+        ) ?: context.filesDir
+
         val outFolder = File(baseDir, "Myoob").apply { mkdirs() }
-        val ext = if (audioOnly) "mp3" else "mp4"
+        val ext = if (audioOnly) "m4a" else "mp4"
         val safeBase = customTitle
             .replace(Regex("[\\\\/:*?\"<>|]"), "_")
             .take(40)
             .ifEmpty { "MYoob_${System.currentTimeMillis()}" }
-        val outFile = File(outFolder, "${safeBase}_$qualityLabel.$ext")
+        val outFile = File(outFolder, "${safeBase}_${qualityLabel.replace(" ", "_")}.$ext")
 
         body.byteStream().use { input ->
             FileOutputStream(outFile).use { output ->
@@ -331,7 +443,7 @@ suspend fun performDownload(
         val sizeMb = String.format(Locale.US, "%.2f", outFile.length() / (1024.0 * 1024.0))
         DownloadedMedia(
             id = outFile.absolutePath,
-            title = outFile.nameWithoutExtension,
+            title = customTitle.ifBlank { outFile.nameWithoutExtension },
             filePath = outFile.absolutePath,
             isAudio = audioOnly,
             qualityLabel = qualityLabel,
@@ -340,13 +452,14 @@ suspend fun performDownload(
     }
 }
 
-suspend fun loadSavedFiles(): List<DownloadedMedia> = withContext(Dispatchers.IO) {
-    val folders = listOf(
-        true to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Myoob"),
-        false to File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Myoob")
+suspend fun loadSavedFiles(context: Context): List<DownloadedMedia> = withContext(Dispatchers.IO) {
+    val dirs = listOf(
+        true to context.getExternalFilesDir(Environment.DIRECTORY_MUSIC),
+        false to context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
     )
     val results = mutableListOf<DownloadedMedia>()
-    for ((isAudio, dir) in folders) {
+    for ((isAudio, base) in dirs) {
+        val dir = base?.let { File(it, "Myoob") } ?: continue
         if (dir.exists() && dir.isDirectory) {
             dir.listFiles()?.filter { it.isFile }?.forEach { file ->
                 val sizeMb = String.format(Locale.US, "%.2f", file.length() / (1024.0 * 1024.0))
@@ -356,7 +469,7 @@ suspend fun loadSavedFiles(): List<DownloadedMedia> = withContext(Dispatchers.IO
                         title = file.nameWithoutExtension,
                         filePath = file.absolutePath,
                         isAudio = isAudio,
-                        qualityLabel = if (isAudio) "MP3" else "HD",
+                        qualityLabel = if (isAudio) "AUDIO" else "VIDEO",
                         sizeMb = sizeMb
                     )
                 )
