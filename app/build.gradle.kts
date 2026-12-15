@@ -14,7 +14,6 @@ android {
         versionCode = 1
         versionName = "1.0"
 
-        // تضمين جميع المعماريات لدعم أوسع نطاق من الأجهزة
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
@@ -39,6 +38,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -60,7 +62,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
 
-    // مكتبة yt-dlp الأساسية لاستخراج الروابط وتشغيل الفيديو
+    // NewPipe للبحث والواجهة
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("org.mozilla:rhino:1.7.14")
+
+    // yt-dlp لاستخراج روابط الفيديو والأغاني وتشغيلها بضمان
     val youtubedlAndroid = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
