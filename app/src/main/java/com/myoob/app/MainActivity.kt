@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -260,6 +261,25 @@ fun MyoobYouTubeApp() {
                 YouTubeRepo.searchWithFilter(q, "music")
             }.getOrDefault(emptyList())
             loadingMusic = false
+        }
+    }
+
+    fun startFloating(url: String, title: String) {
+        if (!Settings.canDrawOverlays(context)) {
+            errorMsg = "يرجى السماح للتطبيق بالظهور فوق التطبيقات الأخرى ثم اضغط مرة أخرى"
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            context.startActivity(intent)
+        } else {
+            val intent = Intent(context, FloatingPlayerService::class.java).apply {
+                putExtra(FloatingPlayerService.EXTRA_URL, url)
+                putExtra(FloatingPlayerService.EXTRA_TITLE, title)
+            }
+            context.startService(intent)
+            selectedVideo = null
+            streamData = null
         }
     }
 
@@ -802,37 +822,51 @@ fun MyoobYouTubeApp() {
                                                     Text(if (option.isAudio) "تشغيل بالخلفية" else "تشغيل")
                                                 }
 
-                                                OutlinedButton(
+                                                Button(
                                                     onClick = {
-                                                        if (downloadProgress == null) {
-                                                            scope.launch {
-                                                                downloadProgress = 0f
-                                                                downloadStatus = "جاري التحميل..."
-                                                                val result = performDownload(
-                                                                    url = option.url,
-                                                                    customTitle = data.title,
-                                                                    audioOnly = option.isAudio,
-                                                                    qualityLabel = option.label
-                                                                ) { progress ->
-                                                                    downloadProgress = progress
-                                                                }
-                                                                if (result.isSuccess) {
-                                                                    val saved = result.getOrNull()
-                                                                    downloadStatus = "تم الحفظ: ${saved?.title ?: ""}"
-                                                                    downloadedFiles = loadSavedFiles()
-                                                                } else {
-                                                                    downloadStatus = "فشل التحميل: ${result.exceptionOrNull()?.message}"
-                                                                }
-                                                                downloadProgress = null
-                                                            }
-                                                        }
+                                                        startFloating(option.url, data.title)
                                                     },
                                                     modifier = Modifier.weight(1f),
                                                     enabled = downloadProgress == null,
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = Color(0xFF2B6CB0)
+                                                    ),
                                                     shape = RoundedCornerShape(8.dp)
                                                 ) {
-                                                    Text("تحميل")
+                                                    Text("نافذة عائمة")
                                                 }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (downloadProgress == null) {
+                                                        scope.launch {
+                                                            downloadProgress = 0f
+                                                            downloadStatus = "جاري التحميل..."
+                                                            val result = performDownload(
+                                                                url = option.url,
+                                                                customTitle = data.title,
+                                                                audioOnly = option.isAudio,
+                                                                qualityLabel = option.label
+                                                            ) { progress ->
+                                                                downloadProgress = progress
+                                                            }
+                                                            if (result.isSuccess) {
+                                                                val saved = result.getOrNull()
+                                                                downloadStatus = "تم الحفظ: ${saved?.title ?: ""}"
+                                                                downloadedFiles = loadSavedFiles()
+                                                            } else {
+                                                                downloadStatus = "فشل التحميل: ${result.exceptionOrNull()?.message}"
+                                                            }
+                                                            downloadProgress = null
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                enabled = downloadProgress == null,
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text("تحميل")
                                             }
                                         }
                                     }
