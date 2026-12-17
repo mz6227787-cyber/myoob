@@ -4,6 +4,7 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
@@ -12,6 +13,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.IOException
 import java.net.URLDecoder
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -41,8 +43,20 @@ data class StreamData(
 
 object YouTubeRepo {
 
+    private data class SearchCacheEntry(val createdAtMs: Long, val items: List<VideoItem>)
+    private data class StreamCacheEntry(val createdAtMs: Long, val data: StreamData)
+
+    private val searchCache = object : LinkedHashMap<String, SearchCacheEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SearchCacheEntry>?): Boolean =
+            size > 40
+    }
+    private val streamCache = object : LinkedHashMap<String, StreamCacheEntry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamCacheEntry>?): Boolean =
+            size > 20
+    }
     private var started = false
 
+    @Synchronized
     private fun start() {
         if (!started) {
             NewPipe.init(DownloaderImpl.instance, Localization("ar", "EG"))
@@ -90,40 +104,62 @@ object YouTubeRepo {
         return result
     }
 
-    suspend fun trending(category: String = ""): List<VideoItem> =
-        withContext(Dispatchers.IO) {
-            start()
-            val (q, filter) = when (category) {
-                "music" -> "أغاني عربية مشهورة" to YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
-                "gaming" -> "ألعاب جيمنج" to YoutubeSearchQueryHandlerFactory.VIDEOS
-                "movies" -> "أفلام ومسلسلات" to YoutubeSearchQueryHandlerFactory.VIDEOS
-                "news" -> "أخبار" to YoutubeSearchQueryHandlerFactory.VIDEOS
-                "sports" -> "رياضة وكرة قدم" to YoutubeSearchQueryHandlerFactory.VIDEOS
-                else -> "فيديوهات ترند" to YoutubeSearchQueryHandlerFactory.VIDEOS
-            }
-            runCatching { doSearch(q, filter) }.getOrDefault(emptyList())
+    suspend fun trending(category: String = ""): List<VideoItem> {
+        val (query, filter) = when (category) {
+            "music" -> "أغاني عربية مشهورة" to YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
+            "gaming" -> "ألعاب جيمنج" to YoutubeSearchQueryHandlerFactory.VIDEOS
+            "movies" -> "أفلام ومسلسلات" to YoutubeSearchQueryHandlerFactory.VIDEOS
+            "news" -> "أخبار" to YoutubeSearchQueryHandlerFactory.VIDEOS
+            "sports" -> "رياضة وكرة قدم" to YoutubeSearchQueryHandlerFactory.VIDEOS
+            else -> "فيديوهات ترند" to YoutubeSearchQueryHandlerFactory.VIDEOS
         }
+        return cachedSearch(query, filter)
+    }
 
     suspend fun search(query: String, music: Boolean = false): List<VideoItem> =
-        withContext(Dispatchers.IO) {
-            start()
-            runCatching {
-                if (music) doSearch(query, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)
-                else doSearch(query, YoutubeSearchQueryHandlerFactory.VIDEOS)
-            }.getOrDefault(emptyList())
+        searchWithFilter(
+            query,
+            if (music) "music" else "video"
+        )
+
+    suspend fun searchWithFilter(query: String, filterKey: String): List<VideoItem> {
+        val filter = when (filterKey) {
+            "music" -> YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
+            "music_video" -> YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS
+            else -> YoutubeSearchQueryHandlerFactory.VIDEOS
+        }
+        return cachedSearch(query, filter)
+    }
+
+    suspend fun related(item: VideoItem, filterKey: String = "video"): List<VideoItem> {
+        val results = searchWithFilter(item.title, filterKey)
+        val itemId = extractVideoId(item.url)
+        return results
+            .filterNot { it.url == item.url || (itemId != null && extractVideoId(it.url) == itemId) }
+            .take(20)
+    }
+
+    private suspend fun cachedSearch(query: String, filter: String): List<VideoItem> {
+        if (query.isBlank()) return emptyList()
+        val key = "${filter}\u0000${query.trim().lowercase()}"
+        val now = System.currentTimeMillis()
+        synchronized(searchCache) {
+            searchCache[key]?.let { cached ->
+                if (now - cached.createdAtMs < SEARCH_CACHE_TTL_MS) return cached.items
+                searchCache.remove(key)
+            }
         }
 
-    suspend fun searchWithFilter(query: String, filterKey: String): List<VideoItem> =
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             start()
-            val filter = when (filterKey) {
-                "music" -> YoutubeSearchQueryHandlerFactory.MUSIC_SONGS
-                "music_video" -> YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS
-                "live" -> YoutubeSearchQueryHandlerFactory.VIDEOS
-                else -> YoutubeSearchQueryHandlerFactory.VIDEOS
+            val items = withTimeoutOrNull(SEARCH_TIMEOUT_MS) { doSearch(query.trim(), filter) }
+                ?: throw IOException("انتهت مهلة البحث")
+            synchronized(searchCache) {
+                searchCache[key] = SearchCacheEntry(System.currentTimeMillis(), items)
             }
-            runCatching { doSearch(query, filter) }.getOrDefault(emptyList())
+            items
         }
+    }
 
     private fun extractVideoId(url: String): String? {
         return Regex("(?:v=|youtu\\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{11})")
@@ -640,6 +676,14 @@ object YouTubeRepo {
     }
 
     suspend fun streams(url: String): StreamData {
+        synchronized(streamCache) {
+            streamCache[url]?.let { cached ->
+                if (System.currentTimeMillis() - cached.createdAtMs < STREAM_CACHE_TTL_MS) {
+                    return cached.data
+                }
+                streamCache.remove(url)
+            }
+        }
         val vid = extractVideoId(url)
         val sources = mutableListOf<RaceSource>()
         if (vid != null) {
@@ -647,7 +691,17 @@ object YouTubeRepo {
             sources.add(RaceSource("InnerTube", 0, 10_000) { fetchViaInnerTube(vid) })
         }
         sources.add(RaceSource("NewPipe", 0, 15_000) { fetchViaNewPipe(url) })
-        sources.add(RaceSource("yt-dlp", 6_000, 20_000) { fetchViaYtDlp(url) })
-        return raceStreams(sources)
+        sources.add(RaceSource("yt-dlp", 2_000, 20_000) { fetchViaYtDlp(url) })
+        val data = withTimeoutOrNull(STREAM_TIMEOUT_MS) { raceStreams(sources) }
+            ?: throw IOException("انتهت مهلة جلب روابط التشغيل")
+        synchronized(streamCache) {
+            streamCache[url] = StreamCacheEntry(System.currentTimeMillis(), data)
+        }
+        return data
     }
+
+    private const val SEARCH_TIMEOUT_MS = 18_000L
+    private const val STREAM_TIMEOUT_MS = 22_000L
+    private const val SEARCH_CACHE_TTL_MS = 3 * 60_000L
+    private const val STREAM_CACHE_TTL_MS = 2 * 60_000L
 }

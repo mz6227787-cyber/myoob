@@ -34,6 +34,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -239,6 +240,11 @@ fun FullVideoPlayerDialog(
     options: List<StreamOption> = emptyList(),
     currentOption: StreamOption? = null,
     onSelectOption: ((StreamOption) -> Unit)? = null,
+    recommendations: List<VideoItem> = emptyList(),
+    loadingRecommendations: Boolean = false,
+    recommendationsError: String? = null,
+    onRetryRecommendations: () -> Unit = {},
+    onClickRecommendation: (VideoItem) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -319,8 +325,98 @@ fun FullVideoPlayerDialog(
                                 useController = true
                             }
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
                     )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            bottom = 16.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            Text(
+                                text = "مقترحات",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                        if (loadingRecommendations) {
+                            item {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color(0xFFFF0000)
+                                )
+                            }
+                        }
+                        if (recommendationsError != null) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = recommendationsError,
+                                        color = Color(0xFFFF6B6B),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onRetryRecommendations) {
+                                        Text("إعادة المحاولة")
+                                    }
+                                }
+                            }
+                        }
+                        items(recommendations, key = { it.url }) { item ->
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = Color(0xFF181818)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onClickRecommendation(item) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    NetworkThumbnail(
+                                        url = item.thumbnail,
+                                        modifier = Modifier
+                                            .width(140.dp)
+                                            .height(80.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = item.channel,
+                                            color = Color(0xFFAAAAAA),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (showQualityMenu) {

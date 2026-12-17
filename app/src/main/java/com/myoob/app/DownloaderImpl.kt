@@ -13,9 +13,9 @@ import org.schabi.newpipe.extractor.downloader.Request as NPRequest
 class DownloaderImpl private constructor() : Downloader() {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
     override fun execute(request: NPRequest): Response {
@@ -81,12 +81,8 @@ class DownloaderImpl private constructor() : Downloader() {
         for ((k, v) in extraHeaders) {
             builder.header(k, v)
         }
-        return try {
-            client.newCall(builder.build()).execute().use { resp ->
-                Pair(resp.code, if (resp.isSuccessful) resp.body?.string() else null)
-            }
-        } catch (e: Exception) {
-            Pair(-1, null)
+        return client.newCall(builder.build()).execute().use { resp ->
+            Pair(resp.code, if (resp.isSuccessful) resp.body?.string() else null)
         }
     }
 

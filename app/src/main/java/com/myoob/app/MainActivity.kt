@@ -94,7 +94,9 @@ import androidx.media3.session.SessionToken
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -195,22 +197,28 @@ fun MyoobYouTubeApp() {
     var homeCategory by remember { mutableStateOf("all") }
     var homeItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var loadingHome by remember { mutableStateOf(false) }
+    var homeRetry by remember { mutableStateOf(0) }
 
     var query by remember { mutableStateOf("") }
     var searchFilter by remember { mutableStateOf("video") }
     var searchItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
+    var searchRetry by remember { mutableStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var musicQuery by remember { mutableStateOf("") }
     var musicCategory by remember { mutableStateOf("all") }
     var musicItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var loadingMusic by remember { mutableStateOf(false) }
+    var musicRetry by remember { mutableStateOf(0) }
 
     var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
     var streamData by remember { mutableStateOf<StreamData?>(null) }
     var selectedOption by remember { mutableStateOf<StreamOption?>(null) }
     var loadingStreams by remember { mutableStateOf(false) }
+    var streamError by remember { mutableStateOf<String?>(null) }
+    var activeStreamJob by remember { mutableStateOf<Job?>(null) }
+    var streamRequestId by remember { mutableStateOf(0) }
 
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
     var downloadStatus by remember { mutableStateOf<String?>(null) }
@@ -221,6 +229,12 @@ fun MyoobYouTubeApp() {
     var playingAudioUri by remember { mutableStateOf<Uri?>(null) }
     var playingOption by remember { mutableStateOf<StreamOption?>(null) }
     var playingOptions by remember { mutableStateOf<List<StreamOption>>(emptyList()) }
+    var playingVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var relatedItems by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var loadingRelated by remember { mutableStateOf(false) }
+    var relatedError by remember { mutableStateOf<String?>(null) }
+    var relatedJob by remember { mutableStateOf<Job?>(null) }
+    var relatedRequestId by remember { mutableStateOf(0) }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var showMiniPlayer by remember { mutableStateOf(false) }
@@ -280,13 +294,21 @@ fun MyoobYouTubeApp() {
         downloadedFiles = loadSavedFiles(context)
     }
 
-    LaunchedEffect(homeCategory) {
+    LaunchedEffect(homeCategory, homeRetry) {
         loadingHome = true
-        homeItems = runCatching { YouTubeRepo.trending(homeCategory) }.getOrDefault(emptyList())
-        loadingHome = false
+        try {
+            homeItems = YouTubeRepo.trending(homeCategory)
+            errorMsg = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorMsg = "تعذر تحميل التصنيف: ${e.message ?: "خطأ غير معروف"}"
+        } finally {
+            loadingHome = false
+        }
     }
 
-    LaunchedEffect(tab, musicCategory) {
+    LaunchedEffect(tab, musicCategory, musicRetry) {
         if (tab == 1) {
             loadingMusic = true
             val q = when (musicCategory) {
@@ -297,10 +319,105 @@ fun MyoobYouTubeApp() {
                 "romantic" -> "أغاني رومانسية هادئة"
                 else -> "أغاني عربية مشهورة 2026"
             }
-            musicItems = runCatching {
-                YouTubeRepo.searchWithFilter(q, "music")
-            }.getOrDefault(emptyList())
-            loadingMusic = false
+            try {
+                musicItems = YouTubeRepo.searchWithFilter(q, "music")
+                errorMsg = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMsg = "تعذر تحميل الأغاني: ${e.message ?: "خطأ غير معروف"}"
+            } finally {
+                loadingMusic = false
+            }
+        }
+    }
+
+    LaunchedEffect(tab, query, searchFilter, searchRetry) {
+        if (tab == 2 && query.isNotBlank()) {
+            delay(350)
+            isSearching = true
+            try {
+                searchItems = YouTubeRepo.searchWithFilter(query, searchFilter)
+                errorMsg = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMsg = "تعذر البحث: ${e.message ?: "خطأ غير معروف"}"
+            } finally {
+                isSearching = false
+            }
+        } else if (tab == 2) {
+            searchItems = emptyList()
+        }
+    }
+
+    fun loadRelated(item: VideoItem) {
+        relatedJob?.cancel()
+        relatedRequestId += 1
+        val requestId = relatedRequestId
+        relatedJob = scope.launch {
+            loadingRelated = true
+            relatedError = null
+            try {
+                val items = YouTubeRepo.related(item, if (tab == 1) "music" else "video")
+                if (requestId == relatedRequestId && playingVideo?.url == item.url) {
+                    relatedItems = items
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requestId == relatedRequestId && playingVideo?.url == item.url) {
+                    relatedError = "تعذر تحميل المقترحات: ${e.message ?: "خطأ غير معروف"}"
+                }
+            } finally {
+                if (requestId == relatedRequestId && playingVideo?.url == item.url) {
+                    loadingRelated = false
+                }
+            }
+        }
+    }
+
+    fun playVideo(item: VideoItem) {
+        activeStreamJob?.cancel()
+        relatedJob?.cancel()
+        relatedRequestId += 1
+        relatedItems = emptyList()
+        loadingRelated = false
+        relatedError = null
+        streamRequestId += 1
+        val requestId = streamRequestId
+        selectedVideo = item
+        streamData = null
+        selectedOption = null
+        streamError = null
+        errorMsg = null
+        loadingStreams = true
+        activeStreamJob = scope.launch {
+            try {
+                val data = YouTubeRepo.streams(item.url)
+                if (requestId != streamRequestId) return@launch
+                val option = data.options.firstOrNull { !it.isAudio }
+                    ?: throw IllegalStateException("لم يتوفر رابط فيديو صالح")
+                playingVideo = item
+                playingTitle = data.title.ifBlank { item.title }
+                playingUri = Uri.parse(option.url)
+                playingAudioUri = option.audioUrl?.let { Uri.parse(it) }
+                playingOption = option
+                playingOptions = data.options
+                selectedVideo = null
+                streamData = null
+                selectedOption = null
+                relatedItems = emptyList()
+                loadRelated(item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requestId == streamRequestId) {
+                    streamError = "تعذر بدء التشغيل: ${e.message ?: "خطأ غير معروف"}"
+                }
+            } finally {
+                if (requestId == streamRequestId) loadingStreams = false
+            }
         }
     }
 
@@ -443,28 +560,19 @@ fun MyoobYouTubeApp() {
                                 errorMsg = null
                                 try {
                                     musicItems = YouTubeRepo.searchWithFilter(musicQuery, "music")
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
-                                    errorMsg = "خطأ في البحث: ${e.message}"
+                                    errorMsg = "خطأ في البحث: ${e.message ?: "خطأ غير معروف"}"
                                 } finally {
                                     loadingMusic = false
                                 }
                             }
                         }
                     } else {
-                        if (query.isNotBlank() && !isSearching) {
+                        if (query.isNotBlank()) {
                             tab = 2
-                            scope.launch {
-                                isSearching = true
-                                errorMsg = null
-                                searchItems = emptyList()
-                                try {
-                                    searchItems = YouTubeRepo.searchWithFilter(query, searchFilter)
-                                } catch (e: Exception) {
-                                    errorMsg = "خطأ في البحث: ${e.message}"
-                                } finally {
-                                    isSearching = false
-                                }
-                            }
+                            searchRetry += 1
                         }
                     }
                 }
@@ -478,12 +586,32 @@ fun MyoobYouTubeApp() {
         }
 
         errorMsg?.let { msg ->
-            Text(
-                text = msg,
-                color = Color(0xFFFF6B6B),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = msg,
+                    color = Color(0xFFFF6B6B),
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (tab in 0..2) {
+                    TextButton(
+                        onClick = {
+                            when (tab) {
+                                0 -> homeRetry += 1
+                                1 -> musicRetry += 1
+                                2 -> searchRetry += 1
+                            }
+                        }
+                    ) {
+                        Text("إعادة المحاولة")
+                    }
+                }
+            }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -533,26 +661,7 @@ fun MyoobYouTubeApp() {
                                 items(homeItems, key = { it.url }) { item ->
                                     YouTubeVideoCard(
                                         item = item,
-                                        onClick = {
-                                            scope.launch {
-                                                selectedVideo = item
-                                                selectedOption = null
-                                                loadingStreams = true
-                                                streamData = null
-                                                errorMsg = null
-                                                try {
-                                                    val data = YouTubeRepo.streams(item.url)
-                                                    streamData = data
-                                                    selectedOption = data.options.firstOrNull { !it.isAudio }
-                                                        ?: data.options.firstOrNull()
-                                                } catch (e: Exception) {
-                                                    errorMsg = "فشل جلب الجودات: ${e.message}"
-                                                    selectedVideo = null
-                                                } finally {
-                                                    loadingStreams = false
-                                                }
-                                            }
-                                        }
+                                        onClick = { playVideo(item) }
                                     )
                                 }
                             }
@@ -660,19 +769,6 @@ fun MyoobYouTubeApp() {
                                 OutlinedButton(
                                     onClick = {
                                         searchFilter = key
-                                        if (query.isNotBlank()) {
-                                            scope.launch {
-                                                isSearching = true
-                                                errorMsg = null
-                                                try {
-                                                    searchItems = YouTubeRepo.searchWithFilter(query, key)
-                                                } catch (e: Exception) {
-                                                    errorMsg = "خطأ في البحث: ${e.message}"
-                                                } finally {
-                                                    isSearching = false
-                                                }
-                                            }
-                                        }
                                     },
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = if (selected) Color(0xFFFF0000) else Color.Transparent,
@@ -701,26 +797,7 @@ fun MyoobYouTubeApp() {
                             items(searchItems, key = { it.url }) { item ->
                                 YouTubeVideoCard(
                                     item = item,
-                                    onClick = {
-                                        scope.launch {
-                                            selectedVideo = item
-                                            selectedOption = null
-                                            loadingStreams = true
-                                            streamData = null
-                                            errorMsg = null
-                                            try {
-                                                val data = YouTubeRepo.streams(item.url)
-                                                streamData = data
-                                                selectedOption = data.options.firstOrNull { !it.isAudio }
-                                                    ?: data.options.firstOrNull()
-                                            } catch (e: Exception) {
-                                                errorMsg = "فشل جلب الجودات: ${e.message}"
-                                                selectedVideo = null
-                                            } finally {
-                                                loadingStreams = false
-                                            }
-                                        }
-                                    }
+                                    onClick = { playVideo(item) }
                                 )
                             }
                         }
@@ -823,10 +900,15 @@ fun MyoobYouTubeApp() {
     if (loadingStreams || selectedVideo != null) {
         Dialog(
             onDismissRequest = {
-                if (downloadProgress == null && !loadingStreams) {
+                if (downloadProgress == null) {
+                    activeStreamJob?.cancel()
+                    activeStreamJob = null
+                    streamRequestId += 1
+                    loadingStreams = false
                     selectedVideo = null
                     streamData = null
                     selectedOption = null
+                    streamError = null
                     downloadStatus = null
                 }
             }
@@ -860,6 +942,15 @@ fun MyoobYouTubeApp() {
                             CircularProgressIndicator(color = Color(0xFFFF0000))
                         }
                     } else {
+                        streamError?.let { message ->
+                            Text(text = message, color = Color(0xFFFF6B6B))
+                            Button(
+                                onClick = { selectedVideo?.let { playVideo(it) } },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("إعادة المحاولة")
+                            }
+                        }
                         val data = streamData
                         val chosen = selectedOption
                         if (data != null && chosen != null) {
@@ -1033,9 +1124,14 @@ fun MyoobYouTubeApp() {
                         TextButton(
                             onClick = {
                                 if (downloadProgress == null) {
+                                    activeStreamJob?.cancel()
+                                    activeStreamJob = null
+                                    streamRequestId += 1
+                                    loadingStreams = false
                                     selectedVideo = null
                                     streamData = null
                                     selectedOption = null
+                                    streamError = null
                                     downloadStatus = null
                                 }
                             },
@@ -1058,6 +1154,11 @@ fun MyoobYouTubeApp() {
             audioUri = playingAudioUri,
             options = playingOptions,
             currentOption = playingOption,
+            recommendations = relatedItems,
+            loadingRecommendations = loadingRelated,
+            recommendationsError = relatedError,
+            onRetryRecommendations = { playingVideo?.let { loadRelated(it) } },
+            onClickRecommendation = { playVideo(it) },
             onSelectOption = { newOpt ->
                 playingOption = newOpt
                 playingUri = Uri.parse(newOpt.url)
@@ -1069,6 +1170,12 @@ fun MyoobYouTubeApp() {
                 playingAudioUri = null
                 playingOption = null
                 playingOptions = emptyList()
+                playingVideo = null
+                relatedJob?.cancel()
+                relatedRequestId += 1
+                relatedItems = emptyList()
+                loadingRelated = false
+                relatedError = null
             }
         )
     }

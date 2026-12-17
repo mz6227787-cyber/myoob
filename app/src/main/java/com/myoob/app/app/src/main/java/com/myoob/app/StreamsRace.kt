@@ -1,17 +1,14 @@
 package com.myoob.app
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.Collections
-import java.util.concurrent.atomic.AtomicInteger
 
 class RaceSource(
     val name: String,
@@ -21,40 +18,40 @@ class RaceSource(
 )
 
 suspend fun raceStreams(sources: List<RaceSource>): StreamData {
-    val winner = CompletableDeferred<StreamData?>()
-    val errors = Collections.synchronizedList(mutableListOf<String>())
-    val remaining = AtomicInteger(sources.size)
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val results = Channel<Pair<StreamData?, String?>>(Channel.UNLIMITED)
+    val errors = mutableListOf<String>()
+    if (sources.isEmpty()) throw IllegalStateException("لا توجد مصادر متاحة لجلب روابط التشغيل")
 
-    try {
-        for (src in sources) {
-            scope.launch {
-                var result: StreamData? = null
+    return coroutineScope {
+        val jobs = sources.map { src ->
+            launch(Dispatchers.IO) {
                 try {
                     if (src.startDelayMs > 0) delay(src.startDelayMs)
-                    result = withTimeoutOrNull(src.timeoutMs) {
+                    val result = withTimeoutOrNull(src.timeoutMs) {
                         runInterruptible { src.fetch() }
                     }
-                    if (result == null) errors.add(src.name + ": لا رد")
+                    results.send(
+                        result to if (result == null) "${src.name}: لا رد خلال المهلة" else null
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    errors.add(src.name + ": " + (t.message ?: t.javaClass.simpleName))
-                }
-                val r = result
-                if (r != null && r.options.any { !it.isAudio }) {
-                    winner.complete(r)
-                } else if (remaining.decrementAndGet() == 0) {
-                    winner.complete(null)
+                    results.send(null to "${src.name}: ${t.message ?: t.javaClass.simpleName}")
                 }
             }
         }
-        val best = winner.await()
-        if (best == null) {
+        try {
+            repeat(sources.size) {
+                val (result, error) = results.receive()
+                if (result != null && result.options.any { !it.isAudio }) {
+                    return@coroutineScope result
+                }
+                if (error != null) errors.add(error)
+            }
             throw IllegalStateException("تعذر جلب الروابط: " + errors.joinToString(" | "))
+        } finally {
+            jobs.forEach { it.cancel() }
+            results.close()
         }
-        return best
-    } finally {
-        scope.cancel()
     }
 }
